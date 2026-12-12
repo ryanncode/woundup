@@ -1,26 +1,40 @@
 "use client";
 
+import { useMemo } from "react";
 import {
   AlertTriangle,
   Bookmark,
   Clock,
   Disc3,
+  FileText,
   FolderSync,
   HardDrive,
   History,
   Layers,
   Play,
   Plus,
+  Sparkles,
   Trash2,
   WifiOff,
   X,
 } from "lucide-react";
+import { getCurrentContextSlots } from "../rotation/scheduler";
 import type { ActiveView } from "../store/useAlbumStore";
-import type { GenrePlaylist, SavedTagQuery } from "../types/schema";
-import { ROTATION_MODE_META } from "./shared";
+import {
+  isAlbumPlayable,
+  type AlbumRecord,
+  type GenrePlaylist,
+  type SavedTagQuery,
+} from "../types/schema";
+import {
+  ROTATION_MODE_META,
+  SEASON_LABELS,
+  TIME_SLOT_LABELS,
+} from "./shared";
 
 interface PlaylistSidebarProps {
   playlists: GenrePlaylist[];
+  albums: AlbumRecord[];
   savedQueries: SavedTagQuery[];
   totalAlbumsCount: number;
   dustyAlbumsCount: number;
@@ -39,11 +53,13 @@ interface PlaylistSidebarProps {
   onDeleteSavedQuery: (queryId: string) => void;
   onOpenNewPlaylist: () => void;
   onOpenQuickAdd: () => void;
+  onOpenMarkdownImport: () => void;
   onOpenDataSync: () => void;
 }
 
 export function PlaylistSidebar({
   playlists,
+  albums,
   savedQueries,
   totalAlbumsCount,
   dustyAlbumsCount,
@@ -62,8 +78,25 @@ export function PlaylistSidebar({
   onDeleteSavedQuery,
   onOpenNewPlaylist,
   onOpenQuickAdd,
+  onOpenMarkdownImport,
   onOpenDataSync,
 }: PlaylistSidebarProps) {
+  const albumMap = useMemo(
+    () => new Map(albums.map((a) => [a.id, a])),
+    [albums],
+  );
+  const currentContext = useMemo(() => getCurrentContextSlots(), []);
+
+  const contextPlaylists = useMemo(
+    () =>
+      playlists.filter(
+        (pl) =>
+          pl.timeSlot === currentContext.timeSlot ||
+          pl.season === currentContext.season,
+      ),
+    [playlists, currentContext],
+  );
+
   const navBtnClass = (active: boolean) =>
     `w-full flex items-center justify-between px-3 py-2 rounded text-xs font-medium transition-colors ${
       active
@@ -110,28 +143,42 @@ export function PlaylistSidebar({
         </div>
 
         {/* Primary CTA */}
-        <div className="p-3 border-b border-slate-800 grid grid-cols-2 gap-2">
+        <div className="p-3 border-b border-slate-800 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenQuickAdd();
+                onCloseMobile();
+              }}
+              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded text-[11px] font-bold uppercase tracking-wider bg-teal-600 hover:bg-teal-500 text-white border border-teal-400 transition-colors"
+            >
+              <Plus size={14} />
+              Add Album
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenNewPlaylist();
+                onCloseMobile();
+              }}
+              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded text-[11px] font-bold uppercase tracking-wider bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+            >
+              <Plus size={14} />
+              Playlist
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
-              onOpenQuickAdd();
+              onOpenMarkdownImport();
               onCloseMobile();
             }}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded text-[11px] font-bold uppercase tracking-wider bg-teal-600 hover:bg-teal-500 text-white border border-teal-400 transition-colors"
+            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-bold uppercase tracking-wider bg-slate-950 hover:bg-slate-800 text-teal-300 border border-slate-700 transition-colors"
           >
-            <Plus size={14} />
-            Add Album
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onOpenNewPlaylist();
-              onCloseMobile();
-            }}
-            className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded text-[11px] font-bold uppercase tracking-wider bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
-          >
-            <Plus size={14} />
-            Playlist
+            <FileText size={13} />
+            Import .playlist.md / Folder
           </button>
         </div>
 
@@ -196,6 +243,72 @@ export function PlaylistSidebar({
             </div>
           </div>
 
+          {/* Right Now Time/Season Context */}
+          {contextPlaylists.length > 0 && (
+            <div>
+              <div className="px-2 mb-2 flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-widest text-teal-400 flex items-center gap-1">
+                  <Sparkles size={10} />
+                  For Right Now
+                </span>
+                <span className="text-[9px] text-slate-500">
+                  {TIME_SLOT_LABELS[currentContext.timeSlot].split(" ")[0]}
+                </span>
+              </div>
+              <div className="space-y-1">
+                {contextPlaylists.map((pl) => {
+                  const isSelected =
+                    activeView === "playlist" && selectedPlaylistId === pl.id;
+                  const playable = pl.albumIds.some((id) => {
+                    const a = albumMap.get(id);
+                    return a ? isAlbumPlayable(a) : false;
+                  });
+                  return (
+                    <div
+                      key={`ctx-${pl.id}`}
+                      className={`group flex items-center gap-1 rounded border transition-colors ${
+                        isSelected
+                          ? "bg-teal-950/60 border-teal-500/40 text-teal-200"
+                          : "bg-slate-950/40 border-slate-800/80 hover:bg-slate-800/70 text-slate-300"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectView("playlist", pl.id);
+                          onCloseMobile();
+                        }}
+                        className="flex-1 min-w-0 text-left px-2.5 py-1.5"
+                      >
+                        <div className="truncate text-xs font-semibold">
+                          {pl.name}
+                        </div>
+                        <div className="text-[9px] text-slate-500 truncate">
+                          {pl.season
+                            ? SEASON_LABELS[pl.season].split(" (")[0]
+                            : ""}
+                          {pl.season && pl.timeSlot ? " · " : ""}
+                          {pl.timeSlot
+                            ? TIME_SLOT_LABELS[pl.timeSlot].split(" (")[0]
+                            : ""}
+                        </div>
+                      </button>
+                      {playable && (
+                        <button
+                          type="button"
+                          onClick={() => onQuickPlayPlaylist(pl.id)}
+                          className="mr-1.5 p-1 rounded bg-slate-950 text-teal-400 hover:bg-teal-600 hover:text-white"
+                        >
+                          <Play size={11} fill="currentColor" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Genre / Vibe Playlists */}
           <div>
             <div className="px-2 mb-2 flex items-center justify-between">
@@ -209,7 +322,8 @@ export function PlaylistSidebar({
 
             {playlists.length === 0 ? (
               <div className="px-3 py-3 rounded border border-dashed border-slate-800 text-[11px] text-slate-500">
-                No playlists yet. Create a vibe playlist or import YAML/JSON.
+                No playlists yet. Create a vibe playlist or import{" "}
+                <code>.playlist.md</code> notes.
               </div>
             ) : (
               <div className="space-y-1">
@@ -217,6 +331,10 @@ export function PlaylistSidebar({
                   const isSelected =
                     activeView === "playlist" && selectedPlaylistId === pl.id;
                   const modeMeta = ROTATION_MODE_META[pl.rotationMode];
+                  const playableCount = pl.albumIds.filter((id) => {
+                    const a = albumMap.get(id);
+                    return a ? isAlbumPlayable(a) : false;
+                  }).length;
                   return (
                     <div
                       key={pl.id}
@@ -239,7 +357,7 @@ export function PlaylistSidebar({
                             {pl.name}
                           </span>
                           <span className="shrink-0 text-[10px] text-slate-400">
-                            {pl.albumIds.length}
+                            {playableCount}/{pl.albumIds.length}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
@@ -253,7 +371,7 @@ export function PlaylistSidebar({
                           )}
                         </div>
                       </button>
-                      {pl.albumIds.length > 0 && (
+                      {playableCount > 0 && (
                         <button
                           type="button"
                           onClick={() => onQuickPlayPlaylist(pl.id)}

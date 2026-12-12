@@ -207,6 +207,10 @@ export function mergeLibraries(
       albumMap.set(incAlbum.id, {
         ...existing,
         ...incAlbum,
+        notes: incAlbum.notes ?? existing.notes,
+        year: incAlbum.year ?? existing.year,
+        kind: incAlbum.kind ?? existing.kind,
+        coverUrl: incAlbum.coverUrl ?? existing.coverUrl,
         tags: normalizeTags([...existing.tags, ...incAlbum.tags]),
         addedAt: existing.addedAt,
         extra:
@@ -248,12 +252,29 @@ export function mergeLibraries(
           mergedAlbumIds.push(id);
         }
       }
+      const mergedLinks = [...(existing.referenceLinks ?? [])];
+      const seenLinks = new Set(mergedLinks.map((l) => l.url));
+      for (const link of incPl.referenceLinks ?? []) {
+        if (!seenLinks.has(link.url)) {
+          seenLinks.add(link.url);
+          mergedLinks.push(link);
+        }
+      }
+
       playlistById.set(matchedId, {
         ...existing,
         ...incPl,
         id: existing.id,
+        description: incPl.description || existing.description,
         tags: normalizeTags([...existing.tags, ...incPl.tags]),
         albumIds: mergedAlbumIds,
+        albumTiers:
+          existing.albumTiers || incPl.albumTiers
+            ? { ...(existing.albumTiers ?? {}), ...(incPl.albumTiers ?? {}) }
+            : undefined,
+        timeSlot: incPl.timeSlot ?? existing.timeSlot,
+        season: incPl.season ?? existing.season,
+        referenceLinks: mergedLinks.length > 0 ? mergedLinks : undefined,
         createdAt: existing.createdAt,
         updatedAt: new Date().toISOString(),
         extra:

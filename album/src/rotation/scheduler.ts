@@ -1,4 +1,10 @@
-import { AlbumRecord, RotationMode } from "../types/schema";
+import {
+  AlbumRecord,
+  RotationMode,
+  RotationTier,
+  SeasonSlot,
+  TimeSlot,
+} from "../types/schema";
 import { AlbumPlaybackStats } from "./filter";
 
 function compareByDustiness(
@@ -53,12 +59,79 @@ export function shuffleArray<T>(items: readonly T[], rng = Math.random): T[] {
   return copy;
 }
 
+/**
+ * Interleaves Heavy / Medium / Deep Cut albums using a radio A/B rotation cadence:
+ * heavy anchors appear more frequently upfront/interleaved, while medium & deep cuts
+ * provide variety ordered dustiest-first within each tier.
+ */
+function buildWeightedAbQueue(
+  uniqueIds: string[],
+  statsMap: Map<string, AlbumPlaybackStats>,
+  originalIndex: Map<string, number>,
+  albumTiers?: Record<string, RotationTier>,
+): string[] {
+  const heavy: string[] = [];
+  const medium: string[] = [];
+  const deep: string[] = [];
+
+  for (const id of uniqueIds) {
+    const tier = albumTiers?.[id] ?? "medium";
+    if (tier === "heavy") heavy.push(id);
+    else if (tier === "deep") deep.push(id);
+    else medium.push(id);
+  }
+
+  const byDust = (a: string, b: string) =>
+    compareByDustiness(a, b, statsMap, originalIndex);
+  heavy.sort(byDust);
+  medium.sort(byDust);
+  deep.sort(byDust);
+
+  // Pattern cycle: Heavy -> Medium -> Medium -> Heavy -> Medium -> Deep
+  const pattern: RotationTier[] = [
+    "heavy",
+    "medium",
+    "medium",
+    "heavy",
+    "medium",
+    "deep",
+  ];
+  const pools: Record<RotationTier, string[]> = {
+    heavy: [...heavy],
+    medium: [...medium],
+    deep: [...deep],
+  };
+
+  const out: string[] = [];
+  let cursor = 0;
+  let guard = 0;
+  const maxSteps = uniqueIds.length * 4;
+
+  while (
+    (pools.heavy.length > 0 ||
+      pools.medium.length > 0 ||
+      pools.deep.length > 0) &&
+    guard < maxSteps
+  ) {
+    guard += 1;
+    const tier = pattern[cursor % pattern.length];
+    cursor += 1;
+    const pool = pools[tier];
+    if (pool.length > 0) {
+      out.push(pool.shift()!);
+    }
+  }
+
+  return out;
+}
+
 export function buildRotationQueue(
   albumIds: readonly string[],
   mode: RotationMode,
   statsMap: Map<string, AlbumPlaybackStats>,
   options?: {
     startAlbumId?: string;
+    albumTiers?: Record<string, RotationTier>;
     rng?: () => number;
   },
 ): string[] {
@@ -83,6 +156,15 @@ export function buildRotationQueue(
     case "least-played": {
       ordered = [...uniqueIds].sort((a, b) =>
         compareByLeastPlayed(a, b, statsMap, originalIndex),
+      );
+      break;
+    }
+    case "weighted-ab": {
+      ordered = buildWeightedAbQueue(
+        uniqueIds,
+        statsMap,
+        originalIndex,
+        options?.albumTiers,
       );
       break;
     }
@@ -179,4 +261,35 @@ export function reorderPlaylistAlbums(
     case "shuffle":
       return shuffleArray(albumIds);
   }
+}
+
+export function getCurrentContextSlots(now = new Date()): {
+  timeSlot: TimeSlot;
+  season: SeasonSlot;
+} {
+  const hour = now.getHours();
+  let timeSlot: TimeSlot;
+  if (hour >= 5 && hour < 11) timeSlot = "daybreak";
+  else if (hour >= 11 && hour < 16) timeSlot = "midday";
+  else if (hour >= 16 && hour < 20) timeSlot = "sundown";
+  else timeSlot = "twilight";
+
+  const month = now.getMonth() + 1; // 1-12
+  const day = now.getDate();
+  let season: SeasonSlot;
+  if (month === 1 || month === 2) {
+    season = "clean-slate";
+  } else if (month === 3 || month === 4 || (month === 5 && day <= 15)) {
+    season = "thaw";
+  } else if (month === 5 || month === 6 || month === 7) {
+    season = "open-road";
+  } else if (month === 8 || (month === 9 && day <= 15)) {
+    season = "haze";
+  } else if (month === 9 || month === 10 || (month === 11 && day <= 15)) {
+    season = "dark-academia";
+  } else {
+    season = "hearth";
+  }
+
+  return { timeSlot, season };
 }

@@ -13,6 +13,15 @@ __pycache__/
 
 # Database and Data
 typesense-data/
+data/
+local-data/
+woundup-albums.yaml
+woundup-albums.yml
+woundup-albums.json
+*.local.yaml
+*.local.yml
+*.local.json
+*.playlist.md
 
 # Mac OS
 .DS_Store

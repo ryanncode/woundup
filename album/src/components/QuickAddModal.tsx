@@ -1,11 +1,18 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Loader2, Sparkles, Trash2, X } from "lucide-react";
-import type { AlbumRecord, GenrePlaylist } from "../types/schema";
-import { normalizeTags } from "../types/schema";
+import { ExternalLink, Loader2, Sparkles, Trash2, X } from "lucide-react";
+import {
+  normalizeTags,
+  type AlbumKind,
+  type AlbumRecord,
+  type GenrePlaylist,
+} from "../types/schema";
 import { fetchYouTubeMetadata } from "../youtube/metadata";
-import { parseYouTubeInput } from "../youtube/urlParser";
+import {
+  buildYouTubeSearchUrls,
+  parseYouTubeInput,
+} from "../youtube/urlParser";
 
 interface QuickAddModalProps {
   open: boolean;
@@ -13,7 +20,6 @@ interface QuickAddModalProps {
   playlists: GenrePlaylist[];
   defaultPlaylistId: string | null;
   existingTags: string[];
-  youtubeApiKey?: string;
   onClose: () => void;
   onSave: (
     payload: {
@@ -21,9 +27,10 @@ interface QuickAddModalProps {
       title: string;
       artist: string;
       year?: number;
+      kind?: AlbumKind;
       youtubePlaylistId?: string;
       youtubeVideoId?: string;
-      sourceUrl: string;
+      sourceUrl?: string;
       coverUrl?: string;
       tags: string[];
       notes?: string;
@@ -41,7 +48,6 @@ export function QuickAddModal({
   playlists,
   defaultPlaylistId,
   existingTags,
-  youtubeApiKey,
   onClose,
   onSave,
   onDelete,
@@ -61,17 +67,12 @@ export function QuickAddModal({
   const [year, setYear] = useState(
     editingAlbum?.year ? String(editingAlbum.year) : "",
   );
+  const [kind, setKind] = useState<AlbumKind>(editingAlbum?.kind ?? "album");
   const [coverUrl, setCoverUrl] = useState(editingAlbum?.coverUrl ?? "");
   const [tagsInput, setTagsInput] = useState(
     editingAlbum?.tags.join(", ") ?? "",
   );
   const [notes, setNotes] = useState(editingAlbum?.notes ?? "");
-  const [trackCount, setTrackCount] = useState<number | undefined>(
-    editingAlbum?.trackCount,
-  );
-  const [durationSeconds, setDurationSeconds] = useState<number | undefined>(
-    editingAlbum?.durationSeconds,
-  );
   const [selectedPlaylists, setSelectedPlaylists] = useState<string[]>(
     initialSelectedPlaylists,
   );
@@ -83,6 +84,10 @@ export function QuickAddModal({
   if (!open) return null;
 
   const parsedUrl = parseYouTubeInput(urlInput);
+  const searchLinks = buildYouTubeSearchUrls(
+    artist.trim(),
+    title.trim() || "album",
+  );
 
   async function handleFetchMetadata() {
     setErrorMessage(null);
@@ -96,17 +101,13 @@ export function QuickAddModal({
 
     setFetching(true);
     try {
-      const meta = await fetchYouTubeMetadata(parsedUrl, youtubeApiKey);
-      if (meta.title && !title.trim()) setTitle(meta.title);
-      else if (meta.title) setTitle(meta.title);
+      const meta = await fetchYouTubeMetadata(parsedUrl);
+      if (meta.title) setTitle(meta.title);
       if (meta.artist) setArtist(meta.artist);
       if (meta.coverUrl) setCoverUrl(meta.coverUrl);
-      if (meta.trackCount) setTrackCount(meta.trackCount);
-      if (meta.durationSeconds) setDurationSeconds(meta.durationSeconds);
 
       setStatusMessage(
-        meta.warning ??
-          `Loaded metadata via ${meta.source === "youtube-data-api" ? "YouTube Data API" : "oEmbed"}.`,
+        meta.warning ?? "Loaded metadata via YouTube oEmbed.",
       );
     } finally {
       setFetching(false);
@@ -132,21 +133,19 @@ export function QuickAddModal({
     e.preventDefault();
     setErrorMessage(null);
 
-    const ytPlaylistId =
-      parsedUrl?.youtubePlaylistId ?? editingAlbum?.youtubePlaylistId;
-    const ytVideoId = parsedUrl?.youtubeVideoId ?? editingAlbum?.youtubeVideoId;
-    const sourceUrl =
-      parsedUrl?.sourceUrl ?? editingAlbum?.sourceUrl ?? urlInput.trim();
-
-    if (!ytPlaylistId && !ytVideoId) {
-      setErrorMessage(
-        "Enter a valid YouTube Music album URL (OLAK5uy_...), playlist URL, or video URL.",
-      );
+    if (!title.trim()) {
+      setErrorMessage("Album title is required.");
       return;
     }
 
-    if (!title.trim()) {
-      setErrorMessage("Album title is required.");
+    const ytPlaylistId = parsedUrl?.youtubePlaylistId;
+    const ytVideoId = parsedUrl?.youtubeVideoId;
+    const sourceUrl = parsedUrl?.sourceUrl;
+
+    if (urlInput.trim() && !parsedUrl) {
+      setErrorMessage(
+        "That YouTube URL or ID was not recognized. Clear it to save as unlinked, or paste a valid OLAK5uy_ / YouTube URL.",
+      );
       return;
     }
 
@@ -159,14 +158,13 @@ export function QuickAddModal({
         artist: artist.trim() || "Unknown Artist",
         year:
           parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
+        kind,
         youtubePlaylistId: ytPlaylistId,
         youtubeVideoId: ytVideoId,
         sourceUrl,
         coverUrl: coverUrl.trim() || undefined,
         tags: normalizeTags(tagsInput.split(/[,\n]+/)),
         notes: notes.trim() || undefined,
-        trackCount,
-        durationSeconds,
       },
       selectedPlaylists,
     );
@@ -178,7 +176,7 @@ export function QuickAddModal({
       <div className="w-full max-w-xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
-            {editingAlbum ? "Edit Album" : "Add YouTube Album"}
+            {editingAlbum ? "Edit Album" : "Add Album / YouTube Link"}
           </h2>
           <button
             type="button"
@@ -193,23 +191,75 @@ export function QuickAddModal({
           onSubmit={handleSubmit}
           className="p-5 overflow-y-auto space-y-4 text-xs"
         >
-          {/* YouTube URL Input */}
-          <div>
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-              YouTube / YouTube Music Album URL or ID
-            </label>
+          {/* Title & Artist */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                Album / Mix Title *
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                required
+                placeholder="e.g. Substrata"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                Artist
+              </label>
+              <input
+                type="text"
+                value={artist}
+                onChange={(e) => setArtist(e.target.value)}
+                placeholder="e.g. Biosphere"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Search Links + YouTube URL Input */}
+          <div className="p-3 rounded bg-slate-950/70 border border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                YouTube / YT Music Album URL (optional)
+              </label>
+              <div className="flex items-center gap-1.5 text-[10px]">
+                <a
+                  href={searchLinks.ytMusicSearchUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-teal-300"
+                >
+                  Search YT Music <ExternalLink size={10} />
+                </a>
+                <a
+                  href={searchLinks.youtubeAlbumSearchUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300"
+                >
+                  Search YouTube <ExternalLink size={10} />
+                </a>
+              </div>
+            </div>
+
             <div className="flex gap-2">
               <input
                 type="text"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="https://music.youtube.com/playlist?list=OLAK5uy_... or video URL"
+                placeholder="Paste https://music.youtube.com/playlist?list=OLAK5uy_... or leave blank for later"
                 className="flex-1 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 placeholder-slate-600 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleFetchMetadata}
                 disabled={fetching || !parsedUrl}
+                title="Try keyless oEmbed lookup"
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 border border-slate-700 font-bold uppercase shrink-0"
               >
                 {fetching ? (
@@ -217,11 +267,11 @@ export function QuickAddModal({
                 ) : (
                   <Sparkles size={13} />
                 )}
-                Fetch Info
+                Lookup
               </button>
             </div>
             {parsedUrl && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-teal-400">
+              <div className="flex flex-wrap items-center gap-2 text-[10px] text-teal-400">
                 {parsedUrl.youtubePlaylistId && (
                   <span className="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-700/50">
                     Playlist: {parsedUrl.youtubePlaylistId}
@@ -248,38 +298,8 @@ export function QuickAddModal({
             </div>
           )}
 
-          {/* Title & Artist */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                Album Title *
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                required
-                placeholder="e.g. Substrata"
-                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                Artist
-              </label>
-              <input
-                type="text"
-                value={artist}
-                onChange={(e) => setArtist(e.target.value)}
-                placeholder="e.g. Biosphere"
-                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Year & Cover URL */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Year, Kind & Cover URL */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
                 Year
@@ -292,7 +312,21 @@ export function QuickAddModal({
                 className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
               />
             </div>
-            <div className="sm:col-span-2">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                Type
+              </label>
+              <select
+                value={kind}
+                onChange={(e) => setKind(e.target.value as AlbumKind)}
+                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-2 text-slate-100 focus:outline-none"
+              >
+                <option value="album">Album</option>
+                <option value="mix">DJ Mix</option>
+                <option value="track">Track</option>
+              </select>
+            </div>
+            <div className="col-span-2">
               <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
                 Cover Art URL
               </label>
@@ -337,7 +371,7 @@ export function QuickAddModal({
           {/* Notes */}
           <div>
             <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-              Notes
+              Album Description / Notes
             </label>
             <textarea
               rows={2}

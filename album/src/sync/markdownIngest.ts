@@ -1,0 +1,913 @@
+import {
+  AlbumKind,
+  AlbumRecord,
+  GenrePlaylist,
+  ReferenceLink,
+  RotationMode,
+  SeasonSlot,
+  TimeSlot,
+  buildPendingAlbumId,
+  canonicalAlbumId,
+  generateId,
+  normalizeTag,
+  normalizeTags,
+  slugifyPart,
+} from "../types/schema";
+import { parseYouTubeInput, unwrapGoogleSearchUrl } from "../youtube/urlParser";
+
+export type ExtractionConfidence = "high" | "medium" | "low";
+
+export interface ParsedMarkdownAlbumItem {
+  tempId: string;
+  title: string;
+  artist: string;
+  year?: number;
+  kind: AlbumKind;
+  notes?: string;
+  tags: string[];
+  youtubePlaylistId?: string;
+  youtubeVideoId?: string;
+  sourceUrl?: string;
+  confidence: ExtractionConfidence;
+  selected: boolean;
+  rawSource: string;
+}
+
+export interface ParsedMarkdownPlaylist {
+  fileName: string;
+  playlistName: string;
+  description: string;
+  tags: string[];
+  timeSlot?: TimeSlot;
+  season?: SeasonSlot;
+  rotationMode: RotationMode;
+  items: ParsedMarkdownAlbumItem[];
+  referenceLinks: ReferenceLink[];
+  warnings: string[];
+}
+
+const ATTRIBUTE_PREFIX_RE =
+  /^(?:the vibe|vibe|why it fits|why it works|why them|why|the sound|sound|the improv|the genius factor|sonic profile|key highlights|key track|key tracks|start with|start here|availability|companion releases|note on the sound|key album|genre|platforms?)\s*:\s*(.*)$/i;
+
+const NON_ALBUM_BULLET_PREFIX_RE =
+  /^(?:key sub-?genres|dominant artists|notable era|the morning|the afternoon|the evening|the strategy|total count|weekday routine|weekend slow start|cooking\/active|eating\/reading|hosting\/social|rain or snow|the trinity|the legends|the archivists|the modern storytellers|the bard|the brits|total library|daily mix|result|the slot|the volume|the frequency|the math|vibe check|target number|how it manifests|the function|structural mechanic|production benchmark)\s*:/i;
+
+const STRUCTURAL_HEADING_RE =
+  /^(?:add|title|ranking|summary|summary table|reference list|youtube urls?|playlist analysis report|where to start\??|curated playlists|related genres|expanded playlist rotation strategy|summary of the expanded strategy|afternoon pacing guide)$/i;
+
+const MIX_HINT_RE =
+  /\b(?:dj mix|dj set|essential mix|boiler room|cercle|live set|full set|live @|live from|podcast|ra\.\d+|b2b|360°|tiny desk|mixtape)\b/i;
+
+function stripMarkdownFormatting(text: string): string {
+  return text
+    .replace(/\*\*\*(.+?)\*\*\*/g, "$1")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/(^|\s)\*([^*]+?)\*(?=\s|$|[.,:;!?)])/g, "$1$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function cleanPlaylistHeading(raw: string): string {
+  return stripMarkdownFormatting(raw)
+    .replace(/^#+\s*/, "")
+    .replace(
+      /\s*-\s*(?:Seasonal\s+)?Playlists?(?:\s+Making)?$/i,
+      "",
+    )
+    .replace(/\s*-\s*Rave$/i, "")
+    .replace(/\s+Playlist$/i, "")
+    .trim();
+}
+
+function titleCaseFromFilename(fileName: string): string {
+  const base = fileName
+    .replace(/\.(?:playlist|playlists)\.md$/i, "")
+    .replace(/\.md$/i, "");
+  return base
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+function detectTimeSlotAndSeason(
+  fileName: string,
+  playlistName: string,
+): { timeSlot?: TimeSlot; season?: SeasonSlot } {
+  const hay = `${fileName} ${playlistName}`.toLowerCase();
+
+  let timeSlot: TimeSlot | undefined;
+  if (/\b(?:daybreak|morning)\b/.test(hay)) timeSlot = "daybreak";
+  else if (/\b(?:midday|afternoon|noon)\b/.test(hay)) timeSlot = "midday";
+  else if (/\b(?:sundown|dinner|supper)\b/.test(hay)) timeSlot = "sundown";
+  else if (/\b(?:twilight|midnight|wee-hours|late-night)\b/.test(hay))
+    timeSlot = "twilight";
+
+  let season: SeasonSlot | undefined;
+  if (/\b(?:clean-slate|clean slate|winter)\b/.test(hay)) {
+    season = "clean-slate";
+  } else if (/\b(?:thaw|spring|easter)\b/.test(hay)) {
+    season = "thaw";
+  } else if (/\b(?:open-road|open road|summer)\b/.test(hay)) {
+    season = "open-road";
+  } else if (/\b(?:haze)\b/.test(hay)) {
+    season = "haze";
+  } else if (/\b(?:dark-academia|dark academia|thanksgiving|autumn|fall)\b/.test(hay)) {
+    season = "dark-academia";
+  } else if (/\b(?:holiday|hearth|christmas|new-year|new year)\b/.test(hay)) {
+    season = "hearth";
+  }
+
+  return { timeSlot, season };
+}
+
+function extractSectionTags(heading: string): string[] {
+  const cleaned = stripMarkdownFormatting(heading)
+    .replace(/^(?:[IVX]+|\d+)\.\s*/i, "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/["'“”]/g, "")
+    .replace(/^(?:the)\s+/i, "")
+    .trim();
+
+  if (!cleaned || STRUCTURAL_HEADING_RE.test(cleaned)) return [];
+
+  // Split by &, /, commas and keep concise phrase tags
+  const parts = cleaned
+    .split(/[&,/+]+/)
+    .map((p) => p.replace(/\b(?:additions|vibe|selections|essentials|roots|bridges|classics|expansions|crossovers)\b/gi, "").trim())
+    .map(normalizeTag)
+    .filter((t) => t.length >= 2 && t.length <= 32);
+
+  return normalizeTags(parts);
+}
+
+function extractYearFromText(text: string): {
+  cleaned: string;
+  year?: number;
+} {
+  let year: number | undefined;
+  const cleaned = text
+    .replace(/\(((?:19|20)\d{2})\)/g, (_, y) => {
+      year = Number(y);
+      return "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  return { cleaned, year };
+}
+
+function stripYouTubeNoise(text: string): string {
+  return text
+    .replace(/\s*[-–|]\s*YouTube$/i, "")
+    .replace(/\((?:Full Album[^)]*|Official Audio[^)]*|Full CD[^)]*|Full Show[^)]*|Full Set[^)]*|Official Video[^)]*|HQ)\)/gi, "")
+    .replace(/\|\s*Full Set\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function splitArtistAndTitle(rawTitleText: string): {
+  artist: string;
+  title: string;
+  year?: number;
+} {
+  const rawTrimmed = rawTitleText.trim();
+
+  // Pattern: ***Title*** — Artist or *Title* — Artist (title emphasized first)
+  const italicTitleFirst = /^\*{1,3}([^*]+?)\*{1,3}\s*[–—-]\s*([^*]+)$/.exec(
+    rawTrimmed,
+  );
+  if (italicTitleFirst) {
+    const t = extractYearFromText(stripYouTubeNoise(italicTitleFirst[1]));
+    const a = stripMarkdownFormatting(italicTitleFirst[2]);
+    return { title: t.cleaned, artist: a || "Unknown Artist", year: t.year };
+  }
+
+  const plain = stripYouTubeNoise(stripMarkdownFormatting(rawTrimmed));
+  const { cleaned, year } = extractYearFromText(plain);
+
+  // Pattern: "Title by Artist"
+  const byMatch = /^(.+?)\s+by\s+(.+)$/i.exec(cleaned);
+  if (byMatch && byMatch[1].length < 80 && byMatch[2].length < 80) {
+    return {
+      title: byMatch[1].trim(),
+      artist: byMatch[2].trim(),
+      year,
+    };
+  }
+
+  // Pattern: "Artist - Title" / "Artist – Title" / "Artist — Title"
+  const dashMatch = /^(.+?)\s+[–—-]\s+(.+)$/.exec(cleaned);
+  if (dashMatch) {
+    return {
+      artist: dashMatch[1].trim(),
+      title: dashMatch[2].trim(),
+      year,
+    };
+  }
+
+  // Pattern: "Artist: Title"
+  const colonMatch = /^([^:]{2,50}):\s+(.+)$/.exec(cleaned);
+  if (colonMatch) {
+    return {
+      artist: colonMatch[1].trim(),
+      title: colonMatch[2].trim(),
+      year,
+    };
+  }
+
+  // Live performance title without dash, e.g. "Sierra Ferrell Live @The Detour"
+  const liveAtMatch = /^([A-Z][\w\s.'&-]{1,40}?)\s+(Live\s+@.+|at\s+.+)$/.exec(
+    cleaned,
+  );
+  if (liveAtMatch) {
+    return {
+      artist: liveAtMatch[1].trim(),
+      title: liveAtMatch[2].trim(),
+      year,
+    };
+  }
+
+  return {
+    artist: "Unknown Artist",
+    title: cleaned,
+    year,
+  };
+}
+
+interface ExtractedUrl {
+  rawUrl: string;
+  unwrappedUrl: string;
+  label?: string;
+}
+
+function extractUrlsFromLine(line: string): ExtractedUrl[] {
+  const results: ExtractedUrl[] = [];
+  const coveredRanges: Array<[number, number]> = [];
+
+  const mdLinkRe = /\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = mdLinkRe.exec(line)) !== null) {
+    coveredRanges.push([m.index, m.index + m[0].length]);
+    results.push({
+      rawUrl: m[2],
+      unwrappedUrl: unwrapGoogleSearchUrl(m[2]),
+      label: m[1].trim() || undefined,
+    });
+  }
+
+  const bareUrlRe = /https?:\/\/[^\s)>]+/g;
+  while ((m = bareUrlRe.exec(line)) !== null) {
+    const insideMd = coveredRanges.some(
+      ([s, e]) => m!.index >= s && m!.index < e,
+    );
+    if (insideMd) continue;
+    results.push({
+      rawUrl: m[0],
+      unwrappedUrl: unwrapGoogleSearchUrl(m[0]),
+    });
+  }
+
+  return results;
+}
+
+function isOnlyUrlLine(line: string): boolean {
+  const trimmed = line.replace(/^[-*]\s+/, "").trim();
+  if (/^https?:\/\/\S+$/.test(trimmed)) return true;
+  if (/^\[[^\]]*\]\(https?:\/\/[^)]+\)$/.test(trimmed)) return true;
+  return false;
+}
+
+function inferKind(
+  title: string,
+  sectionHeading: string,
+  isNumberedSongList: boolean,
+): AlbumKind {
+  if (isNumberedSongList) return "track";
+  if (MIX_HINT_RE.test(`${title} ${sectionHeading}`)) return "mix";
+  return "album";
+}
+
+function dedupeItems(
+  items: ParsedMarkdownAlbumItem[],
+): ParsedMarkdownAlbumItem[] {
+  const byKey = new Map<string, ParsedMarkdownAlbumItem>();
+  const ordered: ParsedMarkdownAlbumItem[] = [];
+
+  for (const item of items) {
+    const ytKey = item.youtubePlaylistId
+      ? `yt:${item.youtubePlaylistId}`
+      : item.youtubeVideoId
+        ? `ytv:${item.youtubeVideoId}`
+        : null;
+    const nameKey = `name:${slugifyPart(item.artist)}--${slugifyPart(item.title)}`;
+
+    const existing =
+      (ytKey ? byKey.get(ytKey) : undefined) ?? byKey.get(nameKey);
+
+    if (!existing) {
+      if (ytKey) byKey.set(ytKey, item);
+      byKey.set(nameKey, item);
+      ordered.push(item);
+      continue;
+    }
+
+    // Merge richer info into existing entry
+    if (!existing.youtubePlaylistId && item.youtubePlaylistId) {
+      existing.youtubePlaylistId = item.youtubePlaylistId;
+      existing.sourceUrl = item.sourceUrl;
+      byKey.set(`yt:${item.youtubePlaylistId}`, existing);
+    }
+    if (!existing.youtubeVideoId && item.youtubeVideoId) {
+      existing.youtubeVideoId = item.youtubeVideoId;
+      existing.sourceUrl = existing.sourceUrl ?? item.sourceUrl;
+      byKey.set(`ytv:${item.youtubeVideoId}`, existing);
+    }
+    if (!existing.year && item.year) existing.year = item.year;
+    if (item.notes) {
+      if (!existing.notes) {
+        existing.notes = item.notes;
+      } else if (!existing.notes.includes(item.notes)) {
+        existing.notes = `${existing.notes} · ${item.notes}`;
+      }
+    }
+    existing.tags = normalizeTags([...existing.tags, ...item.tags]);
+    if (item.confidence === "high") {
+      existing.confidence = "high";
+      existing.selected = true;
+    }
+  }
+
+  return ordered;
+}
+
+function parseTableBlock(
+  tableLines: string[],
+  sectionTags: string[],
+  sectionHeading: string,
+): { items: ParsedMarkdownAlbumItem[]; consumedAsAlbums: boolean } {
+  if (tableLines.length < 3) return { items: [], consumedAsAlbums: false };
+
+  const parseCells = (row: string) =>
+    row
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((c) => c.trim());
+
+  const headers = parseCells(tableLines[0]).map((h) => h.toLowerCase());
+  const sep = parseCells(tableLines[1]);
+  if (!sep.every((c) => /^:?-{2,}:?$/.test(c))) {
+    return { items: [], consumedAsAlbums: false };
+  }
+
+  const albumCol = headers.findIndex((h) =>
+    /\b(?:album|set title|mix title|title|record)\b/.test(h),
+  );
+  const artistCol = headers.findIndex((h) =>
+    /\b(?:artist|dj|curator|collective|duo)\b/.test(h),
+  );
+  const yearCol = headers.findIndex((h) => /\byear\b/.test(h));
+  const notesCols = headers
+    .map((h, idx) =>
+      /\b(?:sonic|focus|role|genre|style|anchor|mood)\b/.test(h) ? idx : -1,
+    )
+    .filter((i) => i >= 0);
+
+  // Skip artist-only ranking tables or summary mood tables without artist/album pairing
+  if (albumCol === -1 && artistCol === -1) {
+    return { items: [], consumedAsAlbums: false };
+  }
+  if (albumCol === -1 && artistCol >= 0) {
+    return { items: [], consumedAsAlbums: false };
+  }
+
+  const items: ParsedMarkdownAlbumItem[] = [];
+  for (let r = 2; r < tableLines.length; r++) {
+    const cells = parseCells(tableLines[r]);
+    const rawAlbumCell = cells[albumCol] ?? "";
+    const rawArtistCell = artistCol >= 0 ? cells[artistCol] ?? "" : "";
+    if (!rawAlbumCell) continue;
+
+    let artist = stripMarkdownFormatting(rawArtistCell);
+    let title = "";
+    let year: number | undefined;
+
+    if (artistCol === albumCol || artistCol === -1) {
+      const split = splitArtistAndTitle(rawAlbumCell);
+      artist = split.artist;
+      title = split.title;
+      year = split.year;
+    } else {
+      const parsedTitle = extractYearFromText(
+        stripMarkdownFormatting(rawAlbumCell),
+      );
+      title = parsedTitle.cleaned;
+      year = parsedTitle.year;
+    }
+
+    if (yearCol >= 0 && !year) {
+      const yNum = Number(stripMarkdownFormatting(cells[yearCol] ?? ""));
+      if (yNum >= 1900 && yNum <= 2100) year = yNum;
+    }
+
+    const notesParts = notesCols
+      .map((idx) => stripMarkdownFormatting(cells[idx] ?? ""))
+      .filter(Boolean);
+
+    if (!title) continue;
+
+    items.push({
+      tempId: generateId("imp"),
+      title,
+      artist: artist || "Unknown Artist",
+      year,
+      kind: inferKind(title, sectionHeading, false),
+      notes: notesParts.length > 0 ? notesParts.join(" · ") : undefined,
+      tags: sectionTags,
+      confidence: artist && artist !== "Unknown Artist" ? "medium" : "low",
+      selected: Boolean(artist && artist !== "Unknown Artist"),
+      rawSource: tableLines[r],
+    });
+  }
+
+  return { items, consumedAsAlbums: items.length > 0 };
+}
+
+export function parseMarkdownPlaylist(
+  fileName: string,
+  rawMarkdown: string,
+): ParsedMarkdownPlaylist {
+  const lines = rawMarkdown.replace(/\r\n/g, "\n").split("\n");
+  const warnings: string[] = [];
+  const items: ParsedMarkdownAlbumItem[] = [];
+  const referenceLinks: ReferenceLink[] = [];
+  const proseBlocks: string[] = [];
+
+  let playlistName = "";
+  let currentHeading = "";
+  let currentSectionTags: string[] = [];
+  let inCodeFence = false;
+  let lastAlbumItem: ParsedMarkdownAlbumItem | null = null;
+  let recentNumberedItems: ParsedMarkdownAlbumItem[] = [];
+  let inYouTubeUrlListMode = false;
+  let orphanUrlCursor = 0;
+
+  let paragraphBuffer: string[] = [];
+  const flushParagraph = () => {
+    if (paragraphBuffer.length > 0) {
+      const joined = paragraphBuffer.join(" ").trim();
+      if (joined) proseBlocks.push(joined);
+      paragraphBuffer = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (/^```/.test(trimmed)) {
+      flushParagraph();
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) continue;
+
+    if (!trimmed) {
+      flushParagraph();
+      continue;
+    }
+
+    // Horizontal dividers & AI chat markers
+    if (/^---+$/.test(trimmed) || /^\*\*\*+$/.test(trimmed)) {
+      flushParagraph();
+      lastAlbumItem = null;
+      inYouTubeUrlListMode = false;
+      continue;
+    }
+    if (
+      /^>\s*\*\*You\*\*/i.test(trimmed) ||
+      /^>\s*You said\b/i.test(trimmed) ||
+      trimmed === ">" ||
+      /^\*\*Gemini\*\*$/i.test(trimmed)
+    ) {
+      flushParagraph();
+      continue;
+    }
+
+    // Top H1 title
+    if (/^#\s+/.test(trimmed)) {
+      flushParagraph();
+      if (!playlistName) {
+        playlistName = cleanPlaylistHeading(trimmed);
+      }
+      continue;
+    }
+
+    // Section Headings (##, ###, ####)
+    const headingMatch = /^(#{2,4})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      flushParagraph();
+      lastAlbumItem = null;
+      inYouTubeUrlListMode = false;
+      recentNumberedItems = [];
+      const rawH = headingMatch[2].trim();
+      const plainH = stripMarkdownFormatting(rawH);
+      currentHeading = plainH;
+      currentSectionTags = extractSectionTags(plainH);
+      if (!STRUCTURAL_HEADING_RE.test(plainH)) {
+        proseBlocks.push(`${headingMatch[1]} ${plainH}`);
+      }
+      continue;
+    }
+
+    // Separate **YouTube URLs:** block header (atmospheric-heartland style)
+    if (/^\*\*YouTube URLs?:?\*\*$/i.test(trimmed)) {
+      flushParagraph();
+      inYouTubeUrlListMode = true;
+      orphanUrlCursor = 0;
+      continue;
+    }
+
+    // Markdown table block
+    if (trimmed.startsWith("|")) {
+      flushParagraph();
+      const tableLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        tableLines.push(lines[i]);
+        i += 1;
+      }
+      i -= 1;
+
+      const parsedTable = parseTableBlock(
+        tableLines,
+        currentSectionTags,
+        currentHeading,
+      );
+      if (parsedTable.consumedAsAlbums) {
+        items.push(...parsedTable.items);
+        lastAlbumItem = parsedTable.items[parsedTable.items.length - 1] ?? null;
+      }
+      continue;
+    }
+
+    // Key/Value Album + Artist block (**Album:** ... followed by **Artist:** ...)
+    const kvAlbumMatch = /^\*\*Album:\*\*\s*(.+)$/i.exec(trimmed);
+    if (kvAlbumMatch) {
+      flushParagraph();
+      const parsedTitle = extractYearFromText(
+        stripMarkdownFormatting(kvAlbumMatch[1]),
+      );
+      let artist = "Unknown Artist";
+      if (i + 1 < lines.length) {
+        const kvArtistMatch = /^\*\*Artist:\*\*\s*(.+)$/i.exec(
+          lines[i + 1].trim(),
+        );
+        if (kvArtistMatch) {
+          artist = stripMarkdownFormatting(kvArtistMatch[1]);
+          i += 1;
+        }
+      }
+      const item: ParsedMarkdownAlbumItem = {
+        tempId: generateId("imp"),
+        title: parsedTitle.cleaned,
+        artist,
+        year: parsedTitle.year,
+        kind: "album",
+        tags: currentSectionTags,
+        confidence: "high",
+        selected: true,
+        rawSource: kvAlbumMatch[0],
+      };
+      items.push(item);
+      lastAlbumItem = item;
+      continue;
+    }
+
+    const lineUrls = extractUrlsFromLine(trimmed);
+    const nextLine = i + 1 < lines.length ? lines[i + 1].trim() : "";
+    const nextLineUrls = nextLine ? extractUrlsFromLine(nextLine) : [];
+
+    // Two-line pattern: Line i is label/bullet without URL, line i+1 is solely a URL
+    if (
+      lineUrls.length === 0 &&
+      nextLineUrls.length === 1 &&
+      isOnlyUrlLine(nextLine)
+    ) {
+      flushParagraph();
+      const urlInfo = nextLineUrls[0];
+      const ytParsed = parseYouTubeInput(urlInfo.unwrappedUrl);
+      const labelRaw = trimmed.replace(/^[-*]\s+/, "");
+
+      if (ytParsed) {
+        const { artist, title, year } = splitArtistAndTitle(labelRaw);
+        const item: ParsedMarkdownAlbumItem = {
+          tempId: generateId("imp"),
+          title: title || labelRaw,
+          artist,
+          year,
+          kind: inferKind(title, currentHeading, false),
+          tags: currentSectionTags,
+          youtubePlaylistId: ytParsed.youtubePlaylistId,
+          youtubeVideoId: ytParsed.youtubeVideoId,
+          sourceUrl: ytParsed.sourceUrl,
+          confidence: "high",
+          selected: true,
+          rawSource: `${trimmed}\n${nextLine}`,
+        };
+        items.push(item);
+        lastAlbumItem = item;
+      } else {
+        referenceLinks.push({
+          label: stripMarkdownFormatting(labelRaw) || urlInfo.unwrappedUrl,
+          url: urlInfo.unwrappedUrl,
+        });
+      }
+      i += 1;
+      continue;
+    }
+
+    // Line contains YouTube/external URL(s)
+    if (lineUrls.length > 0) {
+      const ytMatches = lineUrls
+        .map((u) => ({ u, yt: parseYouTubeInput(u.unwrappedUrl) }))
+        .filter((x): x is { u: ExtractedUrl; yt: NonNullable<ReturnType<typeof parseYouTubeInput>> } =>
+          Boolean(x.yt),
+        );
+
+      if (ytMatches.length > 0) {
+        flushParagraph();
+        const first = ytMatches[0];
+        const rawWithoutUrls = trimmed
+          .replace(/^[-*]\s+/, "")
+          .replace(/\[([^\]]*)\]\(https?:\/\/[^)]+\)/g, "$1")
+          .replace(/https?:\/\/\S+/g, "")
+          .trim();
+
+        // Bare URL under **YouTube URLs:** paired with earlier numbered list
+        if (
+          inYouTubeUrlListMode &&
+          recentNumberedItems.length > 0 &&
+          orphanUrlCursor < recentNumberedItems.length &&
+          (!rawWithoutUrls || parseYouTubeInput(rawWithoutUrls) !== null)
+        ) {
+          const target = recentNumberedItems[orphanUrlCursor];
+          target.youtubePlaylistId = first.yt.youtubePlaylistId;
+          target.youtubeVideoId = first.yt.youtubeVideoId;
+          target.sourceUrl = first.yt.sourceUrl;
+          target.confidence = "high";
+          target.selected = true;
+          orphanUrlCursor += 1;
+          continue;
+        }
+
+        const labelText =
+          rawWithoutUrls && !parseYouTubeInput(rawWithoutUrls)
+            ? rawWithoutUrls
+            : first.u.label && !parseYouTubeInput(first.u.label)
+              ? first.u.label
+              : "";
+
+        const isBullet = /^[-*]\s+/.test(trimmed);
+        if (labelText && (isBullet || labelText.length < 110)) {
+          const { artist, title, year } = splitArtistAndTitle(labelText);
+          const item: ParsedMarkdownAlbumItem = {
+            tempId: generateId("imp"),
+            title: title || labelText,
+            artist,
+            year,
+            kind: inferKind(title, currentHeading, false),
+            tags: currentSectionTags,
+            youtubePlaylistId: first.yt.youtubePlaylistId,
+            youtubeVideoId: first.yt.youtubeVideoId,
+            sourceUrl: first.yt.sourceUrl,
+            confidence: "high",
+            selected: true,
+            rawSource: trimmed,
+          };
+          items.push(item);
+          lastAlbumItem = item;
+        } else {
+          // Prose sentence with embedded link: preserve prose AND extract playable item
+          if (!isBullet) {
+            proseBlocks.push(stripMarkdownFormatting(trimmed));
+          }
+          const fallbackLabel =
+            first.u.label && !parseYouTubeInput(first.u.label)
+              ? first.u.label
+              : `YouTube ${first.yt.youtubePlaylistId ?? first.yt.youtubeVideoId}`;
+          const { artist, title, year } = splitArtistAndTitle(fallbackLabel);
+          const item: ParsedMarkdownAlbumItem = {
+            tempId: generateId("imp"),
+            title,
+            artist,
+            year,
+            kind: inferKind(title, currentHeading, false),
+            tags: currentSectionTags,
+            youtubePlaylistId: first.yt.youtubePlaylistId,
+            youtubeVideoId: first.yt.youtubeVideoId,
+            sourceUrl: first.yt.sourceUrl,
+            confidence: "medium",
+            selected: true,
+            rawSource: trimmed,
+          };
+          items.push(item);
+          lastAlbumItem = item;
+        }
+        continue;
+      }
+    }
+
+    // Bullet or Numbered List Item (without URL)
+    const bulletMatch = /^(?:[-*]|\d+\.)\s+(.+)$/.exec(trimmed);
+    if (bulletMatch) {
+      flushParagraph();
+      const isNumbered = /^\d+\./.test(trimmed);
+      const body = bulletMatch[1].trim();
+      const plainBody = stripMarkdownFormatting(body);
+
+      // Check if attribute sub-bullet for the previous album item
+      const attrMatch = ATTRIBUTE_PREFIX_RE.exec(plainBody);
+      if (attrMatch && lastAlbumItem) {
+        const cleanedAttr = plainBody.trim();
+        lastAlbumItem.notes = lastAlbumItem.notes
+          ? `${lastAlbumItem.notes} · ${cleanedAttr}`
+          : cleanedAttr;
+        continue;
+      }
+
+      // Skip obvious summary/strategy/genre-analysis bullets -> fold into playlist prose
+      if (NON_ALBUM_BULLET_PREFIX_RE.test(plainBody)) {
+        lastAlbumItem = null;
+        proseBlocks.push(`* ${plainBody}`);
+        continue;
+      }
+
+      // Check bold-headed album patterns:
+      // 1) * **Artist – *Album* (Year):** inline description
+      // 2) * **Artist – *Album* (Year)**
+      // 3) * **Album** by Artist: description
+      // 4) 1. **Artist - Track:** description
+      const boldSplitMatch =
+        /^\*\*(.+?)\*\*\s*(?:[:]\s*(.*))?$/.exec(body) ??
+        /^\*\*(.+?[:])\*\*\s*(.*)$/.exec(body);
+
+      if (boldSplitMatch) {
+        const boldRaw = boldSplitMatch[1].replace(/:\s*$/, "").trim();
+        const inlineDesc = (boldSplitMatch[2] ?? "").trim();
+
+        // Handle "**Title** by Artist: Description"
+        const afterBoldBy = /^by\s+([^:]+):\s*(.*)$/i.exec(inlineDesc);
+        let headCandidate = boldRaw;
+        let finalDesc = inlineDesc;
+
+        if (afterBoldBy) {
+          headCandidate = `${boldRaw} by ${afterBoldBy[1].trim()}`;
+          finalDesc = afterBoldBy[2].trim();
+        }
+
+        const hasAlbumSeparator =
+          /[–—]|\s-\s|\sby\s/i.test(stripMarkdownFormatting(headCandidate)) ||
+          /\*[^*]+\*/.test(headCandidate);
+
+        if (hasAlbumSeparator) {
+          const { artist, title, year } = splitArtistAndTitle(headCandidate);
+          if (title) {
+            const item: ParsedMarkdownAlbumItem = {
+              tempId: generateId("imp"),
+              title,
+              artist,
+              year,
+              kind: inferKind(title, currentHeading, isNumbered),
+              notes: finalDesc
+                ? stripMarkdownFormatting(finalDesc)
+                : undefined,
+              tags: currentSectionTags,
+              confidence:
+                artist !== "Unknown Artist" ? "medium" : "low",
+              selected: artist !== "Unknown Artist",
+              rawSource: trimmed,
+            };
+            items.push(item);
+            lastAlbumItem = item;
+            if (isNumbered) {
+              recentNumberedItems.push(item);
+            }
+            continue;
+          }
+        }
+      }
+
+      // Non-album bullet (e.g. prose bullet or brainstorm note)
+      lastAlbumItem = null;
+      proseBlocks.push(`* ${plainBody}`);
+      continue;
+    }
+
+    // Regular prose line
+    lastAlbumItem = null;
+    paragraphBuffer.push(stripMarkdownFormatting(trimmed));
+  }
+
+  flushParagraph();
+
+  const finalName = playlistName || titleCaseFromFilename(fileName);
+  const { timeSlot, season } = detectTimeSlotAndSeason(fileName, finalName);
+  const dedupedItems = dedupeItems(items);
+
+  const fileSlugTag = normalizeTag(
+    fileName.replace(/\.(?:playlist|playlists)\.md$/i, "").replace(/\.md$/i, ""),
+  );
+  const allItemTags = dedupedItems.flatMap((it) => it.tags);
+  const playlistTags = normalizeTags([
+    fileSlugTag,
+    ...(timeSlot ? [timeSlot] : []),
+    ...(season ? [season] : []),
+    ...allItemTags.slice(0, 8),
+  ]);
+
+  if (dedupedItems.length === 0) {
+    warnings.push(
+      "No structured album entries found (file may be pure prose or artist-only brainstorm notes).",
+    );
+  }
+
+  return {
+    fileName,
+    playlistName: finalName,
+    description: proseBlocks.join("\n\n").trim(),
+    tags: playlistTags,
+    timeSlot,
+    season,
+    rotationMode: "sequential",
+    items: dedupedItems,
+    referenceLinks,
+    warnings,
+  };
+}
+
+export function parsedMarkdownToRecords(
+  parsed: ParsedMarkdownPlaylist,
+): {
+  albums: AlbumRecord[];
+  playlist: GenrePlaylist;
+} {
+  const now = new Date().toISOString();
+  const albums: AlbumRecord[] = [];
+  const albumIds: string[] = [];
+
+  for (const item of parsed.items) {
+    if (!item.selected) continue;
+
+    const id = item.youtubePlaylistId || item.youtubeVideoId
+      ? canonicalAlbumId({
+          youtubePlaylistId: item.youtubePlaylistId,
+          youtubeVideoId: item.youtubeVideoId,
+        })
+      : buildPendingAlbumId(item.artist, item.title);
+
+    const hasYt = Boolean(item.youtubePlaylistId || item.youtubeVideoId);
+
+    const record: AlbumRecord = {
+      id,
+      title: item.title.trim(),
+      artist: item.artist.trim() || "Unknown Artist",
+      year: item.year,
+      kind: item.kind,
+      youtubePlaylistId: item.youtubePlaylistId,
+      youtubeVideoId: item.youtubeVideoId,
+      sourceUrl: item.sourceUrl,
+      coverUrl: item.youtubeVideoId
+        ? `https://i.ytimg.com/vi/${encodeURIComponent(item.youtubeVideoId)}/hqdefault.jpg`
+        : undefined,
+      tags: normalizeTags(item.tags),
+      notes: item.notes?.trim() || undefined,
+      linkStatus: hasYt ? "unverified" : "unlinked",
+      addedAt: now,
+    };
+
+    albums.push(record);
+    if (!albumIds.includes(id)) {
+      albumIds.push(id);
+    }
+  }
+
+  const playlist: GenrePlaylist = {
+    id: generateId("pl"),
+    name: parsed.playlistName.trim(),
+    description: parsed.description.trim(),
+    tags: normalizeTags(parsed.tags),
+    rotationMode: parsed.rotationMode,
+    albumIds,
+    timeSlot: parsed.timeSlot,
+    season: parsed.season,
+    referenceLinks:
+      parsed.referenceLinks.length > 0 ? parsed.referenceLinks : undefined,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return { albums, playlist };
+}

@@ -49,17 +49,26 @@ import {
   DEFAULT_ALBUM_SETTINGS,
   canonicalAlbumId,
   generateId,
+  isAlbumPlayable,
   normalizeTags,
+  type AlbumKind,
   type AlbumLinkStatus,
   type AlbumRecord,
   type AlbumSettings,
   type GenrePlaylist,
   type LibraryDocument,
   type PlaybackEvent,
+  type ReferenceLink,
   type RotationMode,
+  type RotationTier,
   type SavedTagQuery,
+  type SeasonSlot,
+  type TimeSlot,
 } from "../types/schema";
-import { deriveFallbackCoverUrl } from "../youtube/urlParser";
+import {
+  deriveFallbackCoverUrl,
+  parseYouTubeInput,
+} from "../youtube/urlParser";
 
 export type ActiveView = "playlist" | "all" | "dusty" | "history";
 
@@ -119,11 +128,23 @@ interface AlbumStoreState {
     tags: string[];
     rotationMode: RotationMode;
     albumIds?: string[];
+    timeSlot?: TimeSlot;
+    season?: SeasonSlot;
+    referenceLinks?: ReferenceLink[];
   }) => Promise<GenrePlaylist>;
   updatePlaylist: (
     id: string,
     patch: Partial<
-      Pick<GenrePlaylist, "name" | "description" | "tags" | "rotationMode">
+      Pick<
+        GenrePlaylist,
+        | "name"
+        | "description"
+        | "tags"
+        | "rotationMode"
+        | "timeSlot"
+        | "season"
+        | "referenceLinks"
+      >
     >,
   ) => Promise<void>;
   deletePlaylist: (id: string) => Promise<void>;
@@ -150,6 +171,11 @@ interface AlbumStoreState {
     playlistId: string,
     strategy: "dusty" | "least-played" | "alpha" | "shuffle",
   ) => Promise<void>;
+  setPlaylistAlbumTier: (
+    playlistId: string,
+    albumId: string,
+    tier: RotationTier,
+  ) => Promise<void>;
 
   // Albums
   upsertAlbum: (
@@ -158,9 +184,10 @@ interface AlbumStoreState {
       title: string;
       artist: string;
       year?: number;
+      kind?: AlbumKind;
       youtubePlaylistId?: string;
       youtubeVideoId?: string;
-      sourceUrl: string;
+      sourceUrl?: string;
       coverUrl?: string;
       tags: string[];
       notes?: string;
@@ -169,6 +196,10 @@ interface AlbumStoreState {
     },
     assignToPlaylistIds?: string[],
   ) => Promise<AlbumRecord>;
+  linkAlbumToYouTubeUrl: (
+    albumId: string,
+    rawUrlOrId: string,
+  ) => Promise<{ ok: boolean; error?: string; targetAlbumId?: string }>;
   deleteAlbum: (albumId: string) => Promise<void>;
   markAlbumLinkStatus: (
     albumId: string,
@@ -178,7 +209,10 @@ interface AlbumStoreState {
 
   // Tag Filters & Saved Queries
   setTagFilter: (patch: Partial<TagFilterState>) => void;
-  cycleTagFilter: (tag: string, target?: "includeAll" | "includeAny" | "exclude") => void;
+  cycleTagFilter: (
+    tag: string,
+    target?: "includeAll" | "includeAny" | "exclude",
+  ) => void;
   clearTagFilter: () => void;
   saveCurrentTagQuery: (name: string, description?: string) => Promise<void>;
   applySavedTagQuery: (queryId: string) => void;
@@ -240,7 +274,7 @@ function scheduleAutoDiskSync(
   if (autoSyncTimer) clearTimeout(autoSyncTimer);
   autoSyncTimer = setTimeout(() => {
     void get().syncToDisk().catch(() => {
-      // Errors are surfaced via syncNotice inside syncToDisk if permission lapses
+      // Surfaced via syncNotice if permission lapses
     });
   }, 600);
 }
@@ -262,6 +296,16 @@ async function beginPlaybackSession(
   playlistId: string | null,
 ) {
   const state = get();
+  const album = state.albums.find((a) => a.id === albumId);
+  if (!album || !isAlbumPlayable(album)) {
+    set({
+      syncNotice: album
+        ? `"${album.title}" needs a YouTube URL before playback.`
+        : "Album not found.",
+    });
+    return;
+  }
+
   const stats = getStatsMapFromState(state).get(albumId);
   const now = new Date().toISOString();
   const newEvent: PlaybackEvent = {
@@ -408,6 +452,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       tags: normalizeTags(input.tags),
       rotationMode: input.rotationMode,
       albumIds: Array.from(new Set(input.albumIds ?? [])),
+      timeSlot: input.timeSlot,
+      season: input.season,
+      referenceLinks: input.referenceLinks,
       createdAt: now,
       updatedAt: now,
     };
@@ -485,9 +532,13 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   removeAlbumFromPlaylist: async (playlistId, albumId) => {
     const pl = get().playlists.find((p) => p.id === playlistId);
     if (!pl) return;
+    const nextTiers = pl.albumTiers ? { ...pl.albumTiers } : undefined;
+    if (nextTiers) delete nextTiers[albumId];
     const updated: GenrePlaylist = {
       ...pl,
       albumIds: pl.albumIds.filter((id) => id !== albumId),
+      albumTiers:
+        nextTiers && Object.keys(nextTiers).length > 0 ? nextTiers : undefined,
       cursorAlbumId:
         pl.cursorAlbumId === albumId ? undefined : pl.cursorAlbumId,
       updatedAt: new Date().toISOString(),
@@ -512,7 +563,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
       rotationQueue:
         state.rotationPlaylistId === playlistId && pl.rotationMode === "sequential"
-          ? nextIds
+          ? nextIds.filter((id) => {
+              const alb = state.albums.find((a) => a.id === id);
+              return alb ? isAlbumPlayable(alb) : false;
+            })
           : state.rotationQueue,
     }));
     await putPlaylist(updated);
@@ -559,14 +613,38 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     scheduleAutoDiskSync(get, "library");
   },
 
+  setPlaylistAlbumTier: async (playlistId, albumId, tier) => {
+    const pl = get().playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const nextTiers: Record<string, RotationTier> = {
+      ...(pl.albumTiers ?? {}),
+      [albumId]: tier,
+    };
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumTiers: nextTiers,
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
   upsertAlbum: async (input, assignToPlaylistIds = []) => {
     const now = new Date().toISOString();
     const id = canonicalAlbumId({
       id: input.id,
       youtubePlaylistId: input.youtubePlaylistId,
       youtubeVideoId: input.youtubeVideoId,
+      artist: input.artist,
+      title: input.title,
     });
     const existing = get().albums.find((a) => a.id === id);
+    const hasYt = Boolean(
+      input.youtubePlaylistId?.trim() || input.youtubeVideoId?.trim(),
+    );
 
     const record: AlbumRecord = {
       ...existing,
@@ -574,9 +652,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       title: input.title.trim(),
       artist: input.artist.trim() || "Unknown Artist",
       year: input.year,
+      kind: input.kind ?? existing?.kind,
       youtubePlaylistId: input.youtubePlaylistId?.trim() || undefined,
       youtubeVideoId: input.youtubeVideoId?.trim() || undefined,
-      sourceUrl: input.sourceUrl.trim(),
+      sourceUrl: input.sourceUrl?.trim() || undefined,
       coverUrl: deriveFallbackCoverUrl({
         coverUrl: input.coverUrl ?? existing?.coverUrl,
         youtubeVideoId: input.youtubeVideoId ?? existing?.youtubeVideoId,
@@ -585,7 +664,11 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       notes: input.notes?.trim() || undefined,
       trackCount: input.trackCount ?? existing?.trackCount,
       durationSeconds: input.durationSeconds ?? existing?.durationSeconds,
-      linkStatus: existing?.linkStatus ?? "unverified",
+      linkStatus: hasYt
+        ? existing?.linkStatus === "unlinked" || !existing?.linkStatus
+          ? "unverified"
+          : existing.linkStatus
+        : "unlinked",
       addedAt: existing?.addedAt ?? now,
     };
 
@@ -604,14 +687,139 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     return record;
   },
 
+  linkAlbumToYouTubeUrl: async (albumId, rawUrlOrId) => {
+    const parsed = parseYouTubeInput(rawUrlOrId);
+    if (!parsed) {
+      return {
+        ok: false,
+        error:
+          "Enter a valid YouTube / YouTube Music album URL or OLAK5uy_ ID.",
+      };
+    }
+
+    const state = get();
+    const sourceAlbum = state.albums.find((a) => a.id === albumId);
+    if (!sourceAlbum) {
+      return { ok: false, error: "Album not found." };
+    }
+
+    const targetId = parsed.canonicalId;
+    const existingTarget =
+      targetId !== albumId
+        ? state.albums.find((a) => a.id === targetId)
+        : undefined;
+
+    const mergedAlbum: AlbumRecord = {
+      ...(existingTarget ?? sourceAlbum),
+      id: targetId,
+      title: existingTarget?.title || sourceAlbum.title,
+      artist:
+        existingTarget && existingTarget.artist !== "Unknown Artist"
+          ? existingTarget.artist
+          : sourceAlbum.artist,
+      year: existingTarget?.year ?? sourceAlbum.year,
+      kind: existingTarget?.kind ?? sourceAlbum.kind,
+      youtubePlaylistId: parsed.youtubePlaylistId,
+      youtubeVideoId: parsed.youtubeVideoId,
+      sourceUrl: parsed.sourceUrl,
+      coverUrl: deriveFallbackCoverUrl({
+        coverUrl: existingTarget?.coverUrl ?? sourceAlbum.coverUrl,
+        youtubeVideoId: parsed.youtubeVideoId,
+      }),
+      tags: normalizeTags([
+        ...(existingTarget?.tags ?? []),
+        ...sourceAlbum.tags,
+      ]),
+      notes: existingTarget?.notes ?? sourceAlbum.notes,
+      linkStatus: "unverified",
+      linkErrorCode: undefined,
+    };
+
+    const nextAlbums =
+      targetId === albumId
+        ? state.albums.map((a) => (a.id === albumId ? mergedAlbum : a))
+        : existingTarget
+          ? state.albums
+              .filter((a) => a.id !== albumId)
+              .map((a) => (a.id === targetId ? mergedAlbum : a))
+          : state.albums.map((a) => (a.id === albumId ? mergedAlbum : a));
+
+    const touchedPlaylists: GenrePlaylist[] = [];
+    const nextPlaylists = state.playlists.map((pl) => {
+      if (!pl.albumIds.includes(albumId)) return pl;
+      const seen = new Set<string>();
+      const remappedIds: string[] = [];
+      for (const id of pl.albumIds) {
+        const mapped = id === albumId ? targetId : id;
+        if (!seen.has(mapped)) {
+          seen.add(mapped);
+          remappedIds.push(mapped);
+        }
+      }
+      let nextTiers = pl.albumTiers ? { ...pl.albumTiers } : undefined;
+      if (nextTiers && nextTiers[albumId]) {
+        const tier = nextTiers[albumId];
+        delete nextTiers[albumId];
+        nextTiers[targetId] = nextTiers[targetId] ?? tier;
+      }
+      if (nextTiers && Object.keys(nextTiers).length === 0) {
+        nextTiers = undefined;
+      }
+      const updatedPl: GenrePlaylist = {
+        ...pl,
+        albumIds: remappedIds,
+        albumTiers: nextTiers,
+        cursorAlbumId:
+          pl.cursorAlbumId === albumId ? targetId : pl.cursorAlbumId,
+        updatedAt: new Date().toISOString(),
+      };
+      touchedPlaylists.push(updatedPl);
+      return updatedPl;
+    });
+
+    const touchedHistory: PlaybackEvent[] = [];
+    const nextHistory = state.history.map((ev) => {
+      if (ev.albumId !== albumId) return ev;
+      const updatedEv = { ...ev, albumId: targetId };
+      touchedHistory.push(updatedEv);
+      return updatedEv;
+    });
+
+    set({
+      albums: nextAlbums,
+      playlists: nextPlaylists,
+      history: nextHistory,
+      rotationQueue: state.rotationQueue.map((id) =>
+        id === albumId ? targetId : id,
+      ),
+      currentAlbumId:
+        state.currentAlbumId === albumId ? targetId : state.currentAlbumId,
+      syncNotice: `Linked "${mergedAlbum.title}" to YouTube.`,
+    });
+
+    await putAlbum(mergedAlbum);
+    if (targetId !== albumId) {
+      await deleteAlbumRecord(albumId);
+    }
+    for (const pl of touchedPlaylists) await putPlaylist(pl);
+    for (const ev of touchedHistory) await putPlaybackEvent(ev);
+    scheduleAutoDiskSync(get, "library");
+
+    return { ok: true, targetAlbumId: targetId };
+  },
+
   deleteAlbum: async (albumId) => {
     const state = get();
     const touchedPlaylists: GenrePlaylist[] = [];
     const nextPlaylists = state.playlists.map((pl) => {
       if (!pl.albumIds.includes(albumId)) return pl;
+      const nextTiers = pl.albumTiers ? { ...pl.albumTiers } : undefined;
+      if (nextTiers) delete nextTiers[albumId];
       const updated: GenrePlaylist = {
         ...pl,
         albumIds: pl.albumIds.filter((id) => id !== albumId),
+        albumTiers:
+          nextTiers && Object.keys(nextTiers).length > 0 ? nextTiers : undefined,
         cursorAlbumId:
           pl.cursorAlbumId === albumId ? undefined : pl.cursorAlbumId,
         updatedAt: new Date().toISOString(),
@@ -684,15 +892,20 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         };
       }
 
-      // Cycle: None -> includeAll (AND) -> includeAny (OR) -> exclude (NOT) -> None
       if (!inAll && !inAny && !inExc) {
         return {
-          tagFilter: { ...withoutTag, includeAll: [...withoutTag.includeAll, tag] },
+          tagFilter: {
+            ...withoutTag,
+            includeAll: [...withoutTag.includeAll, tag],
+          },
         };
       }
       if (inAll) {
         return {
-          tagFilter: { ...withoutTag, includeAny: [...withoutTag.includeAny, tag] },
+          tagFilter: {
+            ...withoutTag,
+            includeAny: [...withoutTag.includeAny, tag],
+          },
         };
       }
       if (inAny) {
@@ -747,20 +960,30 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const state = get();
     const pl = state.playlists.find((p) => p.id === playlistId);
     if (!pl || pl.albumIds.length === 0) return;
-    const existingSet = new Set(state.albums.map((a) => a.id));
-    const validIds = pl.albumIds.filter((id) => existingSet.has(id));
-    if (validIds.length === 0) return;
+    const albumMap = new Map(state.albums.map((a) => [a.id, a]));
+    const playableIds = pl.albumIds.filter((id) => {
+      const alb = albumMap.get(id);
+      return alb ? isAlbumPlayable(alb) : false;
+    });
+
+    if (playableIds.length === 0) {
+      set({
+        syncNotice: `No linked YouTube albums in "${pl.name}" yet. Paste URLs on any card to start playing.`,
+      });
+      return;
+    }
 
     const statsMap = getStatsMapFromState(state);
     const chosenStart =
-      startAlbumId && validIds.includes(startAlbumId)
+      startAlbumId && playableIds.includes(startAlbumId)
         ? startAlbumId
-        : pl.cursorAlbumId && validIds.includes(pl.cursorAlbumId)
+        : pl.cursorAlbumId && playableIds.includes(pl.cursorAlbumId)
           ? pl.cursorAlbumId
           : undefined;
 
-    const queue = buildRotationQueue(validIds, pl.rotationMode, statsMap, {
+    const queue = buildRotationQueue(playableIds, pl.rotationMode, statsMap, {
       startAlbumId: chosenStart,
+      albumTiers: pl.albumTiers,
     });
     if (queue.length === 0) return;
 
@@ -773,8 +996,20 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
   startCustomRotation: (albumIds, startAlbumId, mode = "dusty-first") => {
     const state = get();
+    const albumMap = new Map(state.albums.map((a) => [a.id, a]));
+    const playableIds = albumIds.filter((id) => {
+      const alb = albumMap.get(id);
+      return alb ? isAlbumPlayable(alb) : false;
+    });
+    if (playableIds.length === 0) {
+      set({
+        syncNotice: "No linked YouTube albums in the filtered view yet.",
+      });
+      return;
+    }
+
     const statsMap = getStatsMapFromState(state);
-    const queue = buildRotationQueue(albumIds, mode, statsMap, {
+    const queue = buildRotationQueue(playableIds, mode, statsMap, {
       startAlbumId,
     });
     if (queue.length === 0) return;
@@ -788,6 +1023,15 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
   playAlbumFromContext: (albumId, playlistId) => {
     const state = get();
+    const album = state.albums.find((a) => a.id === albumId);
+    if (!album || !isAlbumPlayable(album)) {
+      set({
+        syncNotice: album
+          ? `"${album.title}" needs a YouTube URL before playback.`
+          : "Album not found.",
+      });
+      return;
+    }
     if (playlistId) {
       get().startPlaylistRotation(playlistId, albumId);
       return;
@@ -800,6 +1044,13 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   queueAlbumNext: (albumId) => {
+    const album = get().albums.find((a) => a.id === albumId);
+    if (!album || !isAlbumPlayable(album)) {
+      set({
+        syncNotice: "Link a YouTube URL to queue this album for playback.",
+      });
+      return;
+    }
     set((state) => {
       if (!state.currentAlbumId) {
         return { rotationQueue: [albumId] };

@@ -2,7 +2,13 @@
 
 import { useState } from "react";
 import { Disc3 } from "lucide-react";
-import type { RotationMode } from "../types/schema";
+import type {
+  AlbumKind,
+  RotationMode,
+  RotationTier,
+  SeasonSlot,
+  TimeSlot,
+} from "../types/schema";
 
 export const ROTATION_MODE_META: Record<
   RotationMode,
@@ -28,6 +34,42 @@ export const ROTATION_MODE_META: Record<
     label: "Least Played",
     hint: "Prioritizes albums with the fewest completed plays.",
   },
+  "weighted-ab": {
+    short: "A/B",
+    label: "Weighted A/B Radio",
+    hint: "Interleaves Heavy anchors more often alongside Medium & Deep Cut picks.",
+  },
+};
+
+export const TIER_META: Record<
+  RotationTier,
+  { short: string; label: string; next: RotationTier }
+> = {
+  heavy: { short: "HVY", label: "Heavy Rotation", next: "medium" },
+  medium: { short: "MED", label: "Medium Rotation", next: "deep" },
+  deep: { short: "DEEP", label: "Deep Cut", next: "heavy" },
+};
+
+export const TIME_SLOT_LABELS: Record<TimeSlot, string> = {
+  daybreak: "Daybreak (AM)",
+  midday: "Midday (PM)",
+  sundown: "Sundown (Eve)",
+  twilight: "Twilight (Night)",
+};
+
+export const SEASON_LABELS: Record<SeasonSlot, string> = {
+  "clean-slate": "Clean Slate (Jan–Feb)",
+  thaw: "Thaw & Bloom (Mar–May)",
+  "open-road": "Open Road (May–Jul)",
+  haze: "Haze (Aug–Sep)",
+  "dark-academia": "Dark Academia (Sep–Nov)",
+  hearth: "The Hearth (Nov–Dec)",
+};
+
+export const KIND_LABELS: Record<AlbumKind, string> = {
+  album: "Album",
+  mix: "DJ Mix",
+  track: "Track",
 };
 
 export function formatDuration(seconds?: number): string {
@@ -82,7 +124,8 @@ export function AlbumArtwork({
     );
   }
 
-  const initials = `${artist.slice(0, 1)}${title.slice(0, 1)}`.toUpperCase() || "WU";
+  const initials =
+    `${artist.slice(0, 1)}${title.slice(0, 1)}`.toUpperCase() || "WU";
 
   return (
     <div

@@ -2,9 +2,18 @@
 
 import { useState } from "react";
 import { Trash2, X } from "lucide-react";
-import type { GenrePlaylist, RotationMode } from "../types/schema";
-import { normalizeTags } from "../types/schema";
-import { ROTATION_MODE_META } from "./shared";
+import {
+  normalizeTags,
+  type GenrePlaylist,
+  type RotationMode,
+  type SeasonSlot,
+  type TimeSlot,
+} from "../types/schema";
+import {
+  ROTATION_MODE_META,
+  SEASON_LABELS,
+  TIME_SLOT_LABELS,
+} from "./shared";
 
 interface PlaylistModalProps {
   open: boolean;
@@ -16,6 +25,8 @@ interface PlaylistModalProps {
     description: string;
     tags: string[];
     rotationMode: RotationMode;
+    timeSlot?: TimeSlot;
+    season?: SeasonSlot;
   }) => Promise<void>;
   onDelete?: (playlistId: string) => Promise<void>;
 }
@@ -37,6 +48,12 @@ export function PlaylistModal({
   const [rotationMode, setRotationMode] = useState<RotationMode>(
     editingPlaylist?.rotationMode ?? "sequential",
   );
+  const [timeSlot, setTimeSlot] = useState<TimeSlot | "">(
+    editingPlaylist?.timeSlot ?? "",
+  );
+  const [season, setSeason] = useState<SeasonSlot | "">(
+    editingPlaylist?.season ?? "",
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   if (!open) return null;
@@ -50,13 +67,15 @@ export function PlaylistModal({
       description: description.trim(),
       tags: normalizeTags(tagsInput.split(/[,\n]+/)),
       rotationMode,
+      timeSlot: timeSlot || undefined,
+      season: season || undefined,
     });
     onClose();
   }
 
   return (
     <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono">
-      <div className="w-full max-w-lg bg-slate-900 border-2 border-slate-700 rounded shadow-2xl">
+      <div className="w-full max-w-lg bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
             {editingPlaylist ? "Edit Vibe Playlist" : "New Genre / Vibe Playlist"}
@@ -70,7 +89,10 @@ export function PlaylistModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
+        <form
+          onSubmit={handleSubmit}
+          className="p-5 overflow-y-auto space-y-4 text-xs"
+        >
           <div>
             <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
               Playlist Name *
@@ -91,11 +113,11 @@ export function PlaylistModal({
               Genre / Vibe Description
             </label>
             <textarea
-              rows={3}
+              rows={4}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Describe the sonic mood, pacing, or setting for this rotation..."
-              className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none resize-none"
+              className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
             />
           </div>
 
@@ -110,6 +132,43 @@ export function PlaylistModal({
               placeholder="dub-techno, nocturnal, deep, 128bpm"
               className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                Time of Day Slot
+              </label>
+              <select
+                value={timeSlot}
+                onChange={(e) => setTimeSlot(e.target.value as TimeSlot | "")}
+                className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-2 text-slate-200 focus:outline-none focus:border-teal-500"
+              >
+                <option value="">Any time</option>
+                {(Object.keys(TIME_SLOT_LABELS) as TimeSlot[]).map((ts) => (
+                  <option key={ts} value={ts}>
+                    {TIME_SLOT_LABELS[ts]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                Season Slot
+              </label>
+              <select
+                value={season}
+                onChange={(e) => setSeason(e.target.value as SeasonSlot | "")}
+                className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-2 text-slate-200 focus:outline-none focus:border-teal-500"
+              >
+                <option value="">Any season</option>
+                {(Object.keys(SEASON_LABELS) as SeasonSlot[]).map((ss) => (
+                  <option key={ss} value={ss}>
+                    {SEASON_LABELS[ss]}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div>

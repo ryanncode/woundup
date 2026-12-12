@@ -4,20 +4,41 @@ export type RotationMode =
   | "sequential"
   | "shuffle"
   | "dusty-first"
-  | "least-played";
+  | "least-played"
+  | "weighted-ab";
 
-export type AlbumLinkStatus = "ok" | "unverified" | "error";
+export type RotationTier = "heavy" | "medium" | "deep";
+
+export type AlbumKind = "album" | "mix" | "track";
+
+export type AlbumLinkStatus = "ok" | "unverified" | "error" | "unlinked";
+
+export type TimeSlot = "daybreak" | "midday" | "sundown" | "twilight";
+
+export type SeasonSlot =
+  | "clean-slate"
+  | "thaw"
+  | "open-road"
+  | "haze"
+  | "dark-academia"
+  | "hearth";
 
 export type ViewMode = "grid" | "list";
+
+export interface ReferenceLink {
+  label: string;
+  url: string;
+}
 
 export interface AlbumRecord {
   id: string;
   title: string;
   artist: string;
   year?: number;
+  kind?: AlbumKind;
   youtubePlaylistId?: string;
   youtubeVideoId?: string;
-  sourceUrl: string;
+  sourceUrl?: string;
   coverUrl?: string;
   tags: string[];
   notes?: string;
@@ -37,6 +58,10 @@ export interface GenrePlaylist {
   tags: string[];
   rotationMode: RotationMode;
   albumIds: string[];
+  albumTiers?: Record<string, RotationTier>;
+  timeSlot?: TimeSlot;
+  season?: SeasonSlot;
+  referenceLinks?: ReferenceLink[];
   cursorAlbumId?: string;
   createdAt: string;
   updatedAt: string;
@@ -69,7 +94,6 @@ export interface PlaybackEvent {
 export interface AlbumSettings {
   dustyThresholdDays: number;
   includeHistoryInSyncFile: boolean;
-  youtubeApiKey?: string;
   autoAdvanceOnAlbumEnd: boolean;
   autoSkipErrorAlbums: boolean;
   viewMode: ViewMode;
@@ -102,12 +126,31 @@ const VALID_ROTATION_MODES: ReadonlySet<string> = new Set([
   "shuffle",
   "dusty-first",
   "least-played",
+  "weighted-ab",
+]);
+
+const VALID_TIERS: ReadonlySet<string> = new Set(["heavy", "medium", "deep"]);
+const VALID_KINDS: ReadonlySet<string> = new Set(["album", "mix", "track"]);
+const VALID_TIME_SLOTS: ReadonlySet<string> = new Set([
+  "daybreak",
+  "midday",
+  "sundown",
+  "twilight",
+]);
+const VALID_SEASONS: ReadonlySet<string> = new Set([
+  "clean-slate",
+  "thaw",
+  "open-road",
+  "haze",
+  "dark-academia",
+  "hearth",
 ]);
 
 const VALID_LINK_STATUSES: ReadonlySet<string> = new Set([
   "ok",
   "unverified",
   "error",
+  "unlinked",
 ]);
 
 const ALBUM_KNOWN_KEYS = new Set([
@@ -115,6 +158,7 @@ const ALBUM_KNOWN_KEYS = new Set([
   "title",
   "artist",
   "year",
+  "kind",
   "youtubePlaylistId",
   "youtubeVideoId",
   "sourceUrl",
@@ -135,6 +179,10 @@ const PLAYLIST_KNOWN_KEYS = new Set([
   "tags",
   "rotationMode",
   "albumIds",
+  "albumTiers",
+  "timeSlot",
+  "season",
+  "referenceLinks",
   "cursorAlbumId",
   "createdAt",
   "updatedAt",
@@ -165,6 +213,29 @@ export function normalizeTags(raw: unknown): string[] {
   return out;
 }
 
+export function slugifyPart(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export function buildPendingAlbumId(artist: string, title: string): string {
+  const artistSlug = slugifyPart(artist) || "unknown-artist";
+  const titleSlug = slugifyPart(title) || "untitled";
+  return `pending:${artistSlug}--${titleSlug}`;
+}
+
+export function isAlbumPlayable(album: Pick<AlbumRecord, "youtubePlaylistId" | "youtubeVideoId" | "linkStatus">): boolean {
+  return Boolean(
+    (album.youtubePlaylistId || album.youtubeVideoId) &&
+      album.linkStatus !== "unlinked",
+  );
+}
+
 export function generateId(prefix: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
@@ -175,20 +246,22 @@ export function generateId(prefix: string): string {
 export function buildSourceUrl(ids: {
   youtubePlaylistId?: string;
   youtubeVideoId?: string;
-}): string {
+}): string | undefined {
   if (ids.youtubePlaylistId) {
     return `https://music.youtube.com/playlist?list=${encodeURIComponent(ids.youtubePlaylistId)}`;
   }
   if (ids.youtubeVideoId) {
     return `https://www.youtube.com/watch?v=${encodeURIComponent(ids.youtubeVideoId)}`;
   }
-  return "";
+  return undefined;
 }
 
 export function canonicalAlbumId(input: {
   id?: string;
   youtubePlaylistId?: string;
   youtubeVideoId?: string;
+  artist?: string;
+  title?: string;
 }): string {
   if (input.id && input.id.trim()) return input.id.trim();
   if (input.youtubePlaylistId && input.youtubePlaylistId.trim()) {
@@ -196,6 +269,9 @@ export function canonicalAlbumId(input: {
   }
   if (input.youtubeVideoId && input.youtubeVideoId.trim()) {
     return `ytv:${input.youtubeVideoId.trim()}`;
+  }
+  if (input.title && input.title.trim()) {
+    return buildPendingAlbumId(input.artist ?? "", input.title);
   }
   return generateId("alb");
 }
@@ -238,6 +314,7 @@ export function normalizeAlbumRecord(
   const youtubePlaylistId = asOptionalString(raw.youtubePlaylistId);
   const youtubeVideoId = asOptionalString(raw.youtubeVideoId);
   const title = asOptionalString(raw.title);
+  const artist = asOptionalString(raw.artist) ?? "Unknown Artist";
 
   if (!title) {
     return { warning: "Skipped album entry missing required 'title'." };
@@ -247,27 +324,30 @@ export function normalizeAlbumRecord(
     asOptionalString(raw.sourceUrl) ??
     buildSourceUrl({ youtubePlaylistId, youtubeVideoId });
 
-  if (!youtubePlaylistId && !youtubeVideoId && !sourceUrl) {
-    return {
-      warning: `Skipped album "${title}" missing YouTube playlist/video ID or sourceUrl.`,
-    };
-  }
-
+  const hasYouTubeSource = Boolean(youtubePlaylistId || youtubeVideoId);
   const rawLinkStatus = asOptionalString(raw.linkStatus);
-  const linkStatus: AlbumLinkStatus | undefined =
-    rawLinkStatus && VALID_LINK_STATUSES.has(rawLinkStatus)
+  const linkStatus: AlbumLinkStatus = !hasYouTubeSource
+    ? "unlinked"
+    : rawLinkStatus && VALID_LINK_STATUSES.has(rawLinkStatus)
       ? (rawLinkStatus as AlbumLinkStatus)
-      : undefined;
+      : "unverified";
+
+  const rawKind = asOptionalString(raw.kind);
+  const kind: AlbumKind | undefined =
+    rawKind && VALID_KINDS.has(rawKind) ? (rawKind as AlbumKind) : undefined;
 
   const album: AlbumRecord = {
     id: canonicalAlbumId({
       id: asOptionalString(raw.id),
       youtubePlaylistId,
       youtubeVideoId,
+      artist,
+      title,
     }),
     title,
-    artist: asOptionalString(raw.artist) ?? "Unknown Artist",
+    artist,
     year: asOptionalNumber(raw.year),
+    kind,
     youtubePlaylistId,
     youtubeVideoId,
     sourceUrl,
@@ -327,6 +407,44 @@ export function normalizePlaylistRecord(
       ? `Playlist "${name}" references ${unknownRefs.length} missing album ID(s): ${unknownRefs.slice(0, 3).join(", ")}.`
       : undefined;
 
+  let albumTiers: Record<string, RotationTier> | undefined;
+  if (isPlainObject(raw.albumTiers)) {
+    const cleaned: Record<string, RotationTier> = {};
+    for (const [k, v] of Object.entries(raw.albumTiers)) {
+      if (typeof v === "string" && VALID_TIERS.has(v) && seen.has(k)) {
+        cleaned[k] = v as RotationTier;
+      }
+    }
+    if (Object.keys(cleaned).length > 0) albumTiers = cleaned;
+  }
+
+  const rawTimeSlot = asOptionalString(raw.timeSlot);
+  const timeSlot =
+    rawTimeSlot && VALID_TIME_SLOTS.has(rawTimeSlot)
+      ? (rawTimeSlot as TimeSlot)
+      : undefined;
+
+  const rawSeason = asOptionalString(raw.season);
+  const season =
+    rawSeason && VALID_SEASONS.has(rawSeason)
+      ? (rawSeason as SeasonSlot)
+      : undefined;
+
+  let referenceLinks: ReferenceLink[] | undefined;
+  if (Array.isArray(raw.referenceLinks)) {
+    const links: ReferenceLink[] = [];
+    for (const item of raw.referenceLinks) {
+      if (!isPlainObject(item)) continue;
+      const url = asOptionalString(item.url);
+      if (!url) continue;
+      links.push({
+        label: asOptionalString(item.label) ?? url,
+        url,
+      });
+    }
+    if (links.length > 0) referenceLinks = links;
+  }
+
   const cursorAlbumId = asOptionalString(raw.cursorAlbumId);
 
   const playlist: GenrePlaylist = {
@@ -336,6 +454,10 @@ export function normalizePlaylistRecord(
     tags: normalizeTags(raw.tags),
     rotationMode,
     albumIds,
+    albumTiers,
+    timeSlot,
+    season,
+    referenceLinks,
     cursorAlbumId:
       cursorAlbumId && seen.has(cursorAlbumId) ? cursorAlbumId : undefined,
     createdAt: asOptionalString(raw.createdAt) ?? fallbackNow,

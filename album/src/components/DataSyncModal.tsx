@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   FilePlus2,
+  FileText,
   FolderOpen,
   FolderSync,
   RefreshCw,
@@ -49,6 +50,7 @@ interface DataSyncModalProps {
   diskNeedsReconnect: boolean;
   diskModifiedExternally: boolean;
   onClose: () => void;
+  onOpenMarkdownImport: () => void;
   onUpdateSettings: (patch: Partial<AlbumSettings>) => Promise<void>;
   onImportDocument: (
     doc: LibraryDocument,
@@ -76,6 +78,7 @@ export function DataSyncModal({
   diskNeedsReconnect,
   diskModifiedExternally,
   onClose,
+  onOpenMarkdownImport,
   onUpdateSettings,
   onImportDocument,
   onLinkExistingFile,
@@ -93,7 +96,6 @@ export function DataSyncModal({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedAi, setCopiedAi] = useState(false);
-  const [apiKeyDraft, setApiKeyDraft] = useState(settings.youtubeApiKey ?? "");
   const [dustyDraft, setDustyDraft] = useState(
     String(settings.dustyThresholdDays),
   );
@@ -173,7 +175,6 @@ export function DataSyncModal({
     const parsedDays = Math.max(1, Number(dustyDraft) || 60);
     await onUpdateSettings({
       dustyThresholdDays: parsedDays,
-      youtubeApiKey: apiKeyDraft.trim() || undefined,
     });
     setStatusMsg("Settings saved locally in IndexedDB.");
   }
@@ -406,73 +407,93 @@ export function DataSyncModal({
           )}
 
           {tab === "import" && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-slate-400">
-                  Paste YAML or JSON (including AI-chat{" "}
-                  <code>```yaml</code> blocks) or upload a file:
-                </p>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer">
-                  <Upload size={13} />
-                  Load File
-                  <input
-                    type="file"
-                    accept=".yaml,.yml,.json"
-                    onChange={handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
+            <div className="space-y-4">
+              <div className="p-3 rounded bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-300">
+                  Have unstructured <code>.playlist.md</code> notes or a
+                  playlist folder?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenMarkdownImport();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
+                >
+                  <FileText size={13} />
+                  Open .md Importer
+                </button>
               </div>
 
-              <textarea
-                rows={9}
-                value={importText}
-                onChange={(e) => setImportText(e.target.value)}
-                placeholder={`version: 1\nalbums:\n  - title: "Selected Ambient Works"\n    artist: "Aphex Twin"\n    youtubePlaylistId: "OLAK5uy_..."\n    tags: ["ambient-techno", "90s"]`}
-                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded p-3 text-slate-100 placeholder-slate-700 focus:outline-none"
-              />
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-4">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-slate-400">
+                    Or paste structured YAML / JSON (including AI-chat{" "}
+                    <code>```yaml</code> blocks):
+                  </p>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer">
+                    <Upload size={13} />
+                    Load File
                     <input
-                      type="radio"
-                      name="importMode"
-                      checked={importMode === "merge"}
-                      onChange={() => setImportMode("merge")}
-                      className="accent-teal-500"
+                      type="file"
+                      accept=".yaml,.yml,.json"
+                      onChange={handleFileUpload}
+                      className="hidden"
                     />
-                    <span>Merge (upsert &amp; keep existing)</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="importMode"
-                      checked={importMode === "replace"}
-                      onChange={() => setImportMode("replace")}
-                      className="accent-teal-500"
-                    />
-                    <span className="text-amber-300">Replace library</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer text-slate-400">
-                    <input
-                      type="checkbox"
-                      checked={importHistory}
-                      onChange={(e) => setImportHistory(e.target.checked)}
-                      className="accent-teal-500"
-                    />
-                    <span>Import history</span>
                   </label>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!importText.trim()}
-                  onClick={handleApplyImport}
-                  className="px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
-                >
-                  Apply Import
-                </button>
+                <textarea
+                  rows={8}
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  placeholder={`version: 1\nalbums:\n  - title: "Selected Ambient Works"\n    artist: "Aphex Twin"\n    youtubePlaylistId: "OLAK5uy_..."\n    tags: ["ambient-techno", "90s"]`}
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded p-3 text-slate-100 placeholder-slate-700 focus:outline-none"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="importMode"
+                        checked={importMode === "merge"}
+                        onChange={() => setImportMode("merge")}
+                        className="accent-teal-500"
+                      />
+                      <span>Merge (upsert &amp; keep existing)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="importMode"
+                        checked={importMode === "replace"}
+                        onChange={() => setImportMode("replace")}
+                        className="accent-teal-500"
+                      />
+                      <span className="text-amber-300">Replace library</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-400">
+                      <input
+                        type="checkbox"
+                        checked={importHistory}
+                        onChange={(e) => setImportHistory(e.target.checked)}
+                        className="accent-teal-500"
+                      />
+                      <span>Import history</span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!importText.trim()}
+                    onClick={handleApplyImport}
+                    className="px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                  >
+                    Apply Import
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -580,19 +601,6 @@ export function DataSyncModal({
                   embed
                 </span>
               </label>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                  Optional YouTube Data API v3 Key (stored locally only)
-                </label>
-                <input
-                  type="password"
-                  value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
-                  placeholder="AIza... (optional for full OLAK5uy_ track counts & artwork)"
-                  className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
-                />
-              </div>
 
               <button
                 type="submit"

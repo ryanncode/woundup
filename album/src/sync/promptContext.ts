@@ -77,3 +77,34 @@ playlists:
 \`\`\`
 `;
 }
+
+export function buildMissingUrlsPrompt(
+  unlinkedAlbums: AlbumRecord[],
+  playlistName?: string,
+): string {
+  const header = playlistName
+    ? `Missing YouTube album playlist URLs (\`OLAK5uy_...\`) for "${playlistName}":`
+    : "Missing YouTube album playlist URLs (`OLAK5uy_...`):";
+
+  const list = unlinkedAlbums
+    .map(
+      (a, idx) =>
+        `${idx + 1}. ${a.artist} — ${a.title}${a.year ? ` (${a.year})` : ""} (id: \`${a.id}\`)`,
+    )
+    .join("\n");
+
+  return `${header}
+
+Find the official YouTube Music album playlist ID (\`OLAK5uy_...\`) or full-album YouTube URL for each record below and return YAML matching this structure:
+
+${list}
+
+\`\`\`yaml
+version: 1
+albums:
+  - title: "Album Title"
+    artist: "Artist Name"
+    youtubePlaylistId: "OLAK5uy_..."
+\`\`\`
+`;
+}

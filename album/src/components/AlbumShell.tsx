@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Download,
+  FileText,
   Menu,
   RefreshCw,
   Upload,
@@ -17,6 +18,7 @@ import { useAlbumStore } from "../store/useAlbumStore";
 import type { AlbumRecord, GenrePlaylist } from "../types/schema";
 import { DataSyncModal, type SyncModalTab } from "./DataSyncModal";
 import { HistoryView } from "./HistoryView";
+import { MarkdownImportModal } from "./MarkdownImportModal";
 import { PlayerDock } from "./PlayerDock";
 import { PlaylistModal } from "./PlaylistModal";
 import { PlaylistSidebar } from "./PlaylistSidebar";
@@ -47,6 +49,7 @@ export function AlbumShell({
   );
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncInitialTab, setSyncInitialTab] = useState<SyncModalTab>("disk");
+  const [markdownModalOpen, setMarkdownModalOpen] = useState(false);
 
   const statsMap = useMemo(
     () =>
@@ -130,6 +133,7 @@ export function AlbumShell({
     <div className="flex-1 flex text-slate-100">
       <PlaylistSidebar
         playlists={store.playlists}
+        albums={store.albums}
         savedQueries={store.savedQueries}
         totalAlbumsCount={store.albums.length}
         dustyAlbumsCount={dustyCount}
@@ -148,6 +152,7 @@ export function AlbumShell({
         onDeleteSavedQuery={store.deleteSavedTagQuery}
         onOpenNewPlaylist={openNewPlaylist}
         onOpenQuickAdd={openNewAlbum}
+        onOpenMarkdownImport={() => setMarkdownModalOpen(true)}
         onOpenDataSync={() => openSyncModal("disk")}
       />
 
@@ -200,11 +205,20 @@ export function AlbumShell({
 
             <button
               type="button"
+              onClick={() => setMarkdownModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-teal-300 font-bold uppercase"
+            >
+              <FileText size={12} />
+              <span className="hidden sm:inline">Import .md</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => openSyncModal("import")}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 font-bold uppercase"
             >
               <Upload size={12} />
-              <span className="hidden sm:inline">Import / AI Sync</span>
+              <span className="hidden sm:inline">Sync / YAML</span>
             </button>
           </div>
         </header>
@@ -297,6 +311,10 @@ export function AlbumShell({
               onPlayAlbum={store.playAlbumFromContext}
               onQueueNext={store.queueAlbumNext}
               onEditAlbum={openEditAlbum}
+              onLinkYouTubeUrl={store.linkAlbumToYouTubeUrl}
+              onSetPlaylistAlbumTier={(plId, albId, tier) =>
+                void store.setPlaylistAlbumTier(plId, albId, tier)
+              }
               onAddExistingToPlaylist={(plId, albId) =>
                 void store.addAlbumToPlaylist(plId, albId)
               }
@@ -319,6 +337,7 @@ export function AlbumShell({
               onOpenQuickAdd={openNewAlbum}
               onOpenNewPlaylist={openNewPlaylist}
               onOpenImport={() => openSyncModal("import")}
+              onOpenMarkdownImport={() => setMarkdownModalOpen(true)}
             />
           )}
         </div>
@@ -361,12 +380,28 @@ export function AlbumShell({
             store.activeView === "playlist" ? store.selectedPlaylistId : null
           }
           existingTags={allTagsList}
-          youtubeApiKey={store.settings.youtubeApiKey}
           onClose={() => setQuickAddOpen(false)}
           onSave={async (payload, assignIds) => {
-            const saved = await store.upsertAlbum(payload, []);
+            let activeId = payload.id;
+            if (
+              editingAlbum &&
+              editingAlbum.linkStatus === "unlinked" &&
+              payload.sourceUrl
+            ) {
+              const linkRes = await store.linkAlbumToYouTubeUrl(
+                editingAlbum.id,
+                payload.sourceUrl,
+              );
+              if (linkRes.ok && linkRes.targetAlbumId) {
+                activeId = linkRes.targetAlbumId;
+              }
+            }
+
+            const saved = await store.upsertAlbum(
+              { ...payload, id: activeId },
+              [],
+            );
             if (editingAlbum) {
-              // Sync playlist memberships cleanly
               for (const pl of store.playlists) {
                 const currentlyIn = pl.albumIds.includes(saved.id);
                 const shouldBeIn = assignIds.includes(pl.id);
@@ -399,6 +434,8 @@ export function AlbumShell({
                 description: payload.description,
                 tags: payload.tags,
                 rotationMode: payload.rotationMode,
+                timeSlot: payload.timeSlot,
+                season: payload.season,
               });
             } else {
               await store.createPlaylist({
@@ -406,10 +443,30 @@ export function AlbumShell({
                 description: payload.description,
                 tags: payload.tags,
                 rotationMode: payload.rotationMode,
+                timeSlot: payload.timeSlot,
+                season: payload.season,
               });
             }
           }}
           onDelete={store.deletePlaylist}
+        />
+      )}
+
+      {markdownModalOpen && (
+        <MarkdownImportModal
+          open={markdownModalOpen}
+          onClose={() => setMarkdownModalOpen(false)}
+          onImportDocument={async (doc, mode, includeHist) => {
+            const summary = await store.importLibraryDocument(
+              doc,
+              mode,
+              includeHist,
+            );
+            store.setSyncNotice(
+              `Imported ${doc.playlists.length} playlist(s): +${summary.albumsAdded} new albums, ${summary.albumsUpdated} merged.`,
+            );
+            return summary;
+          }}
         />
       )}
 
@@ -428,6 +485,7 @@ export function AlbumShell({
           diskNeedsReconnect={store.diskNeedsReconnect}
           diskModifiedExternally={store.diskModifiedExternally}
           onClose={() => setSyncModalOpen(false)}
+          onOpenMarkdownImport={() => setMarkdownModalOpen(true)}
           onUpdateSettings={store.updateSettings}
           onImportDocument={store.importLibraryDocument}
           onLinkExistingFile={store.linkExistingDiskFile}

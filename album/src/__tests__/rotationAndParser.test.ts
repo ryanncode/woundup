@@ -152,6 +152,16 @@ describe("tag filtering & dusty rotation scheduler", () => {
 
     expect(getAdjacentQueueAlbum(ids, "yt:a3", "next")).toBe("yt:a1");
     expect(getAdjacentQueueAlbum(ids, "yt:a1", "prev")).toBe("yt:a3");
+
+    const weighted = buildRotationQueue(ids, "weighted-ab", stats, {
+      albumTiers: {
+        "yt:a1": "heavy",
+        "yt:a2": "medium",
+        "yt:a3": "deep",
+      },
+    });
+    expect(weighted[0]).toBe("yt:a1");
+    expect(weighted).toHaveLength(3);
   });
 
   it("supports explicit list reordering and edge moves", () => {

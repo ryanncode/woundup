@@ -26,6 +26,7 @@ export interface TagFilterCriteria {
   onlyDusty?: boolean;
   onlyNeverPlayed?: boolean;
   onlyErrors?: boolean;
+  onlyUnlinked?: boolean;
 }
 
 export interface TagFacet {
@@ -134,6 +135,14 @@ export function filterAlbums(
     }
 
     if (criteria.onlyErrors && album.linkStatus !== "error") {
+      return false;
+    }
+
+    if (
+      criteria.onlyUnlinked &&
+      album.linkStatus !== "unlinked" &&
+      Boolean(album.youtubePlaylistId || album.youtubeVideoId)
+    ) {
       return false;
     }
 
