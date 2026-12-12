@@ -1,0 +1,443 @@
+export const LIBRARY_SCHEMA_VERSION = 1 as const;
+
+export type RotationMode =
+  | "sequential"
+  | "shuffle"
+  | "dusty-first"
+  | "least-played";
+
+export type AlbumLinkStatus = "ok" | "unverified" | "error";
+
+export type ViewMode = "grid" | "list";
+
+export interface AlbumRecord {
+  id: string;
+  title: string;
+  artist: string;
+  year?: number;
+  youtubePlaylistId?: string;
+  youtubeVideoId?: string;
+  sourceUrl: string;
+  coverUrl?: string;
+  tags: string[];
+  notes?: string;
+  trackCount?: number;
+  durationSeconds?: number;
+  linkStatus?: AlbumLinkStatus;
+  linkErrorCode?: number;
+  addedAt: string;
+  /** Unknown keys from external YAML/JSON files are preserved across round-trips. */
+  extra?: Record<string, unknown>;
+}
+
+export interface GenrePlaylist {
+  id: string;
+  name: string;
+  description: string;
+  tags: string[];
+  rotationMode: RotationMode;
+  albumIds: string[];
+  cursorAlbumId?: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Unknown keys from external YAML/JSON files are preserved across round-trips. */
+  extra?: Record<string, unknown>;
+}
+
+export interface SavedTagQuery {
+  id: string;
+  name: string;
+  description?: string;
+  includeAll: string[];
+  includeAny: string[];
+  exclude: string[];
+  createdAt: string;
+}
+
+export interface PlaybackEvent {
+  id: string;
+  albumId: string;
+  playlistId?: string;
+  startedAt: string;
+  endedAt?: string;
+  durationPlayedSeconds: number;
+  completed: boolean;
+  lastTrackIndex?: number;
+  lastTrackTimeSeconds?: number;
+}
+
+export interface AlbumSettings {
+  dustyThresholdDays: number;
+  includeHistoryInSyncFile: boolean;
+  youtubeApiKey?: string;
+  autoAdvanceOnAlbumEnd: boolean;
+  autoSkipErrorAlbums: boolean;
+  viewMode: ViewMode;
+}
+
+export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
+  dustyThresholdDays: 60,
+  includeHistoryInSyncFile: false,
+  autoAdvanceOnAlbumEnd: true,
+  autoSkipErrorAlbums: false,
+  viewMode: "grid",
+};
+
+export interface LibraryDocument {
+  version: typeof LIBRARY_SCHEMA_VERSION;
+  updatedAt: string;
+  albums: AlbumRecord[];
+  playlists: GenrePlaylist[];
+  savedQueries?: SavedTagQuery[];
+  playbackHistory?: PlaybackEvent[];
+}
+
+export interface ValidationResult {
+  document: LibraryDocument;
+  warnings: string[];
+}
+
+const VALID_ROTATION_MODES: ReadonlySet<string> = new Set([
+  "sequential",
+  "shuffle",
+  "dusty-first",
+  "least-played",
+]);
+
+const VALID_LINK_STATUSES: ReadonlySet<string> = new Set([
+  "ok",
+  "unverified",
+  "error",
+]);
+
+const ALBUM_KNOWN_KEYS = new Set([
+  "id",
+  "title",
+  "artist",
+  "year",
+  "youtubePlaylistId",
+  "youtubeVideoId",
+  "sourceUrl",
+  "coverUrl",
+  "tags",
+  "notes",
+  "trackCount",
+  "durationSeconds",
+  "linkStatus",
+  "linkErrorCode",
+  "addedAt",
+]);
+
+const PLAYLIST_KNOWN_KEYS = new Set([
+  "id",
+  "name",
+  "description",
+  "tags",
+  "rotationMode",
+  "albumIds",
+  "cursorAlbumId",
+  "createdAt",
+  "updatedAt",
+]);
+
+export function normalizeTag(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^a-z0-9:/.-]/g, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export function normalizeTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const normalized = normalizeTag(item);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+export function generateId(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function buildSourceUrl(ids: {
+  youtubePlaylistId?: string;
+  youtubeVideoId?: string;
+}): string {
+  if (ids.youtubePlaylistId) {
+    return `https://music.youtube.com/playlist?list=${encodeURIComponent(ids.youtubePlaylistId)}`;
+  }
+  if (ids.youtubeVideoId) {
+    return `https://www.youtube.com/watch?v=${encodeURIComponent(ids.youtubeVideoId)}`;
+  }
+  return "";
+}
+
+export function canonicalAlbumId(input: {
+  id?: string;
+  youtubePlaylistId?: string;
+  youtubeVideoId?: string;
+}): string {
+  if (input.id && input.id.trim()) return input.id.trim();
+  if (input.youtubePlaylistId && input.youtubePlaylistId.trim()) {
+    return `yt:${input.youtubePlaylistId.trim()}`;
+  }
+  if (input.youtubeVideoId && input.youtubeVideoId.trim()) {
+    return `ytv:${input.youtubeVideoId.trim()}`;
+  }
+  return generateId("alb");
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asOptionalString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function asOptionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function extractExtraKeys(
+  obj: Record<string, unknown>,
+  known: Set<string>,
+): Record<string, unknown> | undefined {
+  const extra: Record<string, unknown> = {};
+  let hasExtra = false;
+  for (const [key, val] of Object.entries(obj)) {
+    if (!known.has(key) && val !== undefined) {
+      extra[key] = val;
+      hasExtra = true;
+    }
+  }
+  return hasExtra ? extra : undefined;
+}
+
+export function normalizeAlbumRecord(
+  raw: unknown,
+  fallbackNow = new Date().toISOString(),
+): { album?: AlbumRecord; warning?: string } {
+  if (!isPlainObject(raw)) {
+    return { warning: "Skipped non-object album entry." };
+  }
+
+  const youtubePlaylistId = asOptionalString(raw.youtubePlaylistId);
+  const youtubeVideoId = asOptionalString(raw.youtubeVideoId);
+  const title = asOptionalString(raw.title);
+
+  if (!title) {
+    return { warning: "Skipped album entry missing required 'title'." };
+  }
+
+  const sourceUrl =
+    asOptionalString(raw.sourceUrl) ??
+    buildSourceUrl({ youtubePlaylistId, youtubeVideoId });
+
+  if (!youtubePlaylistId && !youtubeVideoId && !sourceUrl) {
+    return {
+      warning: `Skipped album "${title}" missing YouTube playlist/video ID or sourceUrl.`,
+    };
+  }
+
+  const rawLinkStatus = asOptionalString(raw.linkStatus);
+  const linkStatus: AlbumLinkStatus | undefined =
+    rawLinkStatus && VALID_LINK_STATUSES.has(rawLinkStatus)
+      ? (rawLinkStatus as AlbumLinkStatus)
+      : undefined;
+
+  const album: AlbumRecord = {
+    id: canonicalAlbumId({
+      id: asOptionalString(raw.id),
+      youtubePlaylistId,
+      youtubeVideoId,
+    }),
+    title,
+    artist: asOptionalString(raw.artist) ?? "Unknown Artist",
+    year: asOptionalNumber(raw.year),
+    youtubePlaylistId,
+    youtubeVideoId,
+    sourceUrl,
+    coverUrl:
+      asOptionalString(raw.coverUrl) ??
+      (youtubeVideoId
+        ? `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg`
+        : undefined),
+    tags: normalizeTags(raw.tags),
+    notes: asOptionalString(raw.notes),
+    trackCount: asOptionalNumber(raw.trackCount),
+    durationSeconds: asOptionalNumber(raw.durationSeconds),
+    linkStatus,
+    linkErrorCode: asOptionalNumber(raw.linkErrorCode),
+    addedAt: asOptionalString(raw.addedAt) ?? fallbackNow,
+    extra: extractExtraKeys(raw, ALBUM_KNOWN_KEYS),
+  };
+
+  return { album };
+}
+
+export function normalizePlaylistRecord(
+  raw: unknown,
+  knownAlbumIds: Set<string>,
+  fallbackNow = new Date().toISOString(),
+): { playlist?: GenrePlaylist; warning?: string } {
+  if (!isPlainObject(raw)) {
+    return { warning: "Skipped non-object playlist entry." };
+  }
+
+  const name = asOptionalString(raw.name);
+  if (!name) {
+    return { warning: "Skipped playlist entry missing required 'name'." };
+  }
+
+  const rawMode = asOptionalString(raw.rotationMode);
+  const rotationMode: RotationMode =
+    rawMode && VALID_ROTATION_MODES.has(rawMode)
+      ? (rawMode as RotationMode)
+      : "sequential";
+
+  const rawAlbumIds = Array.isArray(raw.albumIds) ? raw.albumIds : [];
+  const seen = new Set<string>();
+  const albumIds: string[] = [];
+  for (const id of rawAlbumIds) {
+    if (typeof id !== "string") continue;
+    const trimmed = id.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      albumIds.push(trimmed);
+    }
+  }
+
+  const unknownRefs = albumIds.filter((id) => !knownAlbumIds.has(id));
+  const warning =
+    unknownRefs.length > 0
+      ? `Playlist "${name}" references ${unknownRefs.length} missing album ID(s): ${unknownRefs.slice(0, 3).join(", ")}.`
+      : undefined;
+
+  const cursorAlbumId = asOptionalString(raw.cursorAlbumId);
+
+  const playlist: GenrePlaylist = {
+    id: asOptionalString(raw.id) ?? generateId("pl"),
+    name,
+    description: typeof raw.description === "string" ? raw.description : "",
+    tags: normalizeTags(raw.tags),
+    rotationMode,
+    albumIds,
+    cursorAlbumId:
+      cursorAlbumId && seen.has(cursorAlbumId) ? cursorAlbumId : undefined,
+    createdAt: asOptionalString(raw.createdAt) ?? fallbackNow,
+    updatedAt: asOptionalString(raw.updatedAt) ?? fallbackNow,
+    extra: extractExtraKeys(raw, PLAYLIST_KNOWN_KEYS),
+  };
+
+  return { playlist, warning };
+}
+
+export function validateAndNormalizeLibrary(raw: unknown): ValidationResult {
+  const warnings: string[] = [];
+  const now = new Date().toISOString();
+
+  if (!isPlainObject(raw)) {
+    throw new Error("Library root must be a JSON/YAML object.");
+  }
+
+  const rawAlbums = Array.isArray(raw.albums) ? raw.albums : [];
+  const albums: AlbumRecord[] = [];
+  const seenAlbumIds = new Set<string>();
+
+  for (const item of rawAlbums) {
+    const { album, warning } = normalizeAlbumRecord(item, now);
+    if (warning) warnings.push(warning);
+    if (!album) continue;
+    if (seenAlbumIds.has(album.id)) {
+      warnings.push(`Duplicate album ID "${album.id}" merged with first entry.`);
+      continue;
+    }
+    seenAlbumIds.add(album.id);
+    albums.push(album);
+  }
+
+  const rawPlaylists = Array.isArray(raw.playlists) ? raw.playlists : [];
+  const playlists: GenrePlaylist[] = [];
+  const seenPlaylistIds = new Set<string>();
+
+  for (const item of rawPlaylists) {
+    const { playlist, warning } = normalizePlaylistRecord(
+      item,
+      seenAlbumIds,
+      now,
+    );
+    if (warning) warnings.push(warning);
+    if (!playlist) continue;
+    if (seenPlaylistIds.has(playlist.id)) {
+      warnings.push(`Duplicate playlist ID "${playlist.id}" ignored.`);
+      continue;
+    }
+    seenPlaylistIds.add(playlist.id);
+    playlists.push(playlist);
+  }
+
+  const savedQueries: SavedTagQuery[] = [];
+  if (Array.isArray(raw.savedQueries)) {
+    for (const item of raw.savedQueries) {
+      if (!isPlainObject(item)) continue;
+      const name = asOptionalString(item.name);
+      if (!name) continue;
+      savedQueries.push({
+        id: asOptionalString(item.id) ?? generateId("qry"),
+        name,
+        description: asOptionalString(item.description),
+        includeAll: normalizeTags(item.includeAll),
+        includeAny: normalizeTags(item.includeAny),
+        exclude: normalizeTags(item.exclude),
+        createdAt: asOptionalString(item.createdAt) ?? now,
+      });
+    }
+  }
+
+  const playbackHistory: PlaybackEvent[] = [];
+  if (Array.isArray(raw.playbackHistory)) {
+    for (const item of raw.playbackHistory) {
+      if (!isPlainObject(item)) continue;
+      const albumId = asOptionalString(item.albumId);
+      const startedAt = asOptionalString(item.startedAt);
+      if (!albumId || !startedAt) continue;
+      playbackHistory.push({
+        id: asOptionalString(item.id) ?? generateId("hist"),
+        albumId,
+        playlistId: asOptionalString(item.playlistId),
+        startedAt,
+        endedAt: asOptionalString(item.endedAt),
+        durationPlayedSeconds:
+          asOptionalNumber(item.durationPlayedSeconds) ?? 0,
+        completed: Boolean(item.completed),
+        lastTrackIndex: asOptionalNumber(item.lastTrackIndex),
+        lastTrackTimeSeconds: asOptionalNumber(item.lastTrackTimeSeconds),
+      });
+    }
+  }
+
+  const document: LibraryDocument = {
+    version: LIBRARY_SCHEMA_VERSION,
+    updatedAt: asOptionalString(raw.updatedAt) ?? now,
+    albums,
+    playlists,
+    ...(savedQueries.length > 0 ? { savedQueries } : {}),
+    ...(playbackHistory.length > 0 ? { playbackHistory } : {}),
+  };
+
+  return { document, warnings };
+}

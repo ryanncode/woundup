@@ -1,0 +1,33 @@
+{
+  "id": "/album/",
+  "name": "Wound Up — Album Rotation",
+  "short_name": "Wound Up Album",
+  "description": "Local-first YouTube album genre/vibes playlist and rotation player.",
+  "start_url": "/album/",
+  "scope": "/album/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#020617",
+  "theme_color": "#020617",
+  "categories": ["music", "entertainment"],
+  "icons": [
+    {
+      "src": "/album/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/album/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/album/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

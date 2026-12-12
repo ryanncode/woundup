@@ -1,0 +1,443 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Download,
+  Menu,
+  RefreshCw,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  collectTagFacets,
+  computeAlbumPlaybackStats,
+} from "../rotation/filter";
+import { useAlbumStore } from "../store/useAlbumStore";
+import type { AlbumRecord, GenrePlaylist } from "../types/schema";
+import { DataSyncModal, type SyncModalTab } from "./DataSyncModal";
+import { HistoryView } from "./HistoryView";
+import { PlayerDock } from "./PlayerDock";
+import { PlaylistModal } from "./PlaylistModal";
+import { PlaylistSidebar } from "./PlaylistSidebar";
+import { PlaylistView } from "./PlaylistView";
+import { QuickAddModal } from "./QuickAddModal";
+
+interface AlbumShellProps {
+  installPromptAvailable?: boolean;
+  onPromptInstall?: () => void;
+  swUpdateReady?: boolean;
+  onReloadForSwUpdate?: () => void;
+}
+
+export function AlbumShell({
+  installPromptAvailable,
+  onPromptInstall,
+  swUpdateReady,
+  onReloadForSwUpdate,
+}: AlbumShellProps) {
+  const store = useAlbumStore();
+
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [editingAlbum, setEditingAlbum] = useState<AlbumRecord | null>(null);
+  const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
+  const [editingPlaylist, setEditingPlaylist] = useState<GenrePlaylist | null>(
+    null,
+  );
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncInitialTab, setSyncInitialTab] = useState<SyncModalTab>("disk");
+
+  const statsMap = useMemo(
+    () =>
+      computeAlbumPlaybackStats(
+        store.albums,
+        store.history,
+        store.settings.dustyThresholdDays,
+      ),
+    [store.albums, store.history, store.settings.dustyThresholdDays],
+  );
+
+  const dustyCount = useMemo(() => {
+    let count = 0;
+    for (const s of statsMap.values()) {
+      if (s.isDusty) count += 1;
+    }
+    return count;
+  }, [statsMap]);
+
+  const allTagsList = useMemo(
+    () =>
+      collectTagFacets(store.albums, store.playlists).map((f) => f.tag),
+    [store.albums, store.playlists],
+  );
+
+  const selectedPlaylist = useMemo(
+    () =>
+      store.playlists.find((p) => p.id === store.selectedPlaylistId) ?? null,
+    [store.playlists, store.selectedPlaylistId],
+  );
+
+  const currentAlbum = useMemo(
+    () => store.albums.find((a) => a.id === store.currentAlbumId) ?? null,
+    [store.albums, store.currentAlbumId],
+  );
+
+  const activeRotationPlaylist = useMemo(
+    () =>
+      store.playlists.find((p) => p.id === store.rotationPlaylistId) ?? null,
+    [store.playlists, store.rotationPlaylistId],
+  );
+
+  const currentResumeStats = currentAlbum
+    ? statsMap.get(currentAlbum.id)
+    : undefined;
+
+  function openNewAlbum() {
+    setEditingAlbum(null);
+    setQuickAddOpen(true);
+  }
+
+  function openEditAlbum(album: AlbumRecord) {
+    setEditingAlbum(album);
+    setQuickAddOpen(true);
+  }
+
+  function openNewPlaylist() {
+    setEditingPlaylist(null);
+    setPlaylistModalOpen(true);
+  }
+
+  function openEditPlaylist(pl: GenrePlaylist) {
+    setEditingPlaylist(pl);
+    setPlaylistModalOpen(true);
+  }
+
+  function openSyncModal(tab: SyncModalTab) {
+    setSyncInitialTab(tab);
+    setSyncModalOpen(true);
+  }
+
+  if (!store.hydrated) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-slate-300 font-mono text-xs uppercase tracking-widest py-24">
+        Initializing Local Album Store...
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex text-slate-100">
+      <PlaylistSidebar
+        playlists={store.playlists}
+        savedQueries={store.savedQueries}
+        totalAlbumsCount={store.albums.length}
+        dustyAlbumsCount={dustyCount}
+        historyCount={store.history.length}
+        activeView={store.activeView}
+        selectedPlaylistId={store.selectedPlaylistId}
+        linkedFileName={store.syncMeta.linkedFileName}
+        diskNeedsReconnect={store.diskNeedsReconnect}
+        diskModifiedExternally={store.diskModifiedExternally}
+        isOnline={store.isOnline}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onSelectView={store.setActiveView}
+        onQuickPlayPlaylist={(plId) => store.startPlaylistRotation(plId)}
+        onApplySavedQuery={store.applySavedTagQuery}
+        onDeleteSavedQuery={store.deleteSavedTagQuery}
+        onOpenNewPlaylist={openNewPlaylist}
+        onOpenQuickAdd={openNewAlbum}
+        onOpenDataSync={() => openSyncModal("disk")}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Utility Bar (clears fixed 64px site Navbar) */}
+        <header className="sticky top-16 z-20 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3 font-mono">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="lg:hidden p-1.5 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
+              aria-label="Open menu"
+            >
+              <Menu size={16} />
+            </button>
+
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 truncate">
+              {store.activeView === "playlist" && selectedPlaylist
+                ? selectedPlaylist.name
+                : store.activeView === "dusty"
+                  ? "Dusty Rotation"
+                  : store.activeView === "history"
+                    ? "Playback History"
+                    : "All Albums"}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {swUpdateReady && onReloadForSwUpdate && (
+              <button
+                type="button"
+                onClick={onReloadForSwUpdate}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-teal-950 border border-teal-500 text-[11px] text-teal-300 font-bold uppercase"
+              >
+                <RefreshCw size={12} />
+                Update App
+              </button>
+            )}
+
+            {installPromptAvailable && onPromptInstall && (
+              <button
+                type="button"
+                onClick={onPromptInstall}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-teal-500/60 text-[11px] text-teal-300 font-bold uppercase"
+              >
+                <Download size={12} />
+                Install PWA
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => openSyncModal("import")}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 font-bold uppercase"
+            >
+              <Upload size={12} />
+              <span className="hidden sm:inline">Import / AI Sync</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Sync Notices / External Disk Alerts */}
+        {(store.diskModifiedExternally ||
+          store.diskNeedsReconnect ||
+          store.syncNotice) && (
+          <div className="px-4 pt-3 space-y-2 font-mono">
+            {store.diskModifiedExternally && (
+              <div className="px-3 py-2 rounded bg-amber-950/70 border border-amber-600/80 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  Linked file{" "}
+                  <strong>{store.syncMeta.linkedFileName}</strong> changed on
+                  disk (IDE / AI edit detected).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void store.syncFromDisk("merge")}
+                  className="px-3 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold uppercase"
+                >
+                  Load Disk Changes
+                </button>
+              </div>
+            )}
+
+            {store.diskNeedsReconnect && (
+              <div className="px-3 py-2 rounded bg-slate-900 border border-amber-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                <span>
+                  Reconnect permission for linked file{" "}
+                  <strong>{store.syncMeta.linkedFileName}</strong>.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void store.reconnectDiskFile()}
+                  className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold uppercase"
+                >
+                  Reconnect
+                </button>
+              </div>
+            )}
+
+            {store.syncNotice && (
+              <div className="px-3 py-2 rounded bg-teal-950/50 border border-teal-700/60 flex items-center justify-between gap-2 text-xs text-teal-200">
+                <span>{store.syncNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => store.setSyncNotice(null)}
+                  className="text-teal-400 hover:text-white"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Main Workspace */}
+        <div className="flex-1 p-4 sm:p-6">
+          {store.activeView === "history" ? (
+            <HistoryView
+              history={store.history}
+              albums={store.albums}
+              playlists={store.playlists}
+              onPlayAlbum={store.playAlbumFromContext}
+              onClearHistory={store.clearPlaybackHistory}
+            />
+          ) : (
+            <PlaylistView
+              activeView={store.activeView}
+              playlist={selectedPlaylist}
+              albums={store.albums}
+              playlists={store.playlists}
+              statsMap={statsMap}
+              dustyThresholdDays={store.settings.dustyThresholdDays}
+              viewMode={store.settings.viewMode}
+              tagFilter={store.tagFilter}
+              currentAlbumId={store.currentAlbumId}
+              isPlaying={store.isPlaying}
+              onChangeViewMode={(mode) =>
+                void store.updateSettings({ viewMode: mode })
+              }
+              onUpdatePlaylistMode={(plId, mode) =>
+                void store.updatePlaylist(plId, { rotationMode: mode })
+              }
+              onEditPlaylist={openEditPlaylist}
+              onStartPlaylistRotation={store.startPlaylistRotation}
+              onStartCustomRotation={store.startCustomRotation}
+              onPlayAlbum={store.playAlbumFromContext}
+              onQueueNext={store.queueAlbumNext}
+              onEditAlbum={openEditAlbum}
+              onAddExistingToPlaylist={(plId, albId) =>
+                void store.addAlbumToPlaylist(plId, albId)
+              }
+              onRemoveFromPlaylist={(plId, albId) =>
+                void store.removeAlbumFromPlaylist(plId, albId)
+              }
+              onMovePlaylistAlbum={(plId, from, to) =>
+                void store.movePlaylistAlbum(plId, from, to)
+              }
+              onMovePlaylistAlbumEdge={(plId, albId, edge) =>
+                void store.movePlaylistAlbumEdge(plId, albId, edge)
+              }
+              onReorderPlaylist={(plId, strat) =>
+                void store.reorderPlaylistByStrategy(plId, strat)
+              }
+              onChangeTagFilter={store.setTagFilter}
+              onCycleTag={store.cycleTagFilter}
+              onClearTagFilter={store.clearTagFilter}
+              onSaveTagQuery={(name) => store.saveCurrentTagQuery(name)}
+              onOpenQuickAdd={openNewAlbum}
+              onOpenNewPlaylist={openNewPlaylist}
+              onOpenImport={() => openSyncModal("import")}
+            />
+          )}
+        </div>
+
+        {/* Bottom Player Dock */}
+        <PlayerDock
+          currentAlbum={currentAlbum}
+          activePlaylist={activeRotationPlaylist}
+          rotationQueue={store.rotationQueue}
+          albums={store.albums}
+          isPlaying={store.isPlaying}
+          currentTrackIndex={store.currentTrackIndex}
+          totalTracks={store.totalTracks}
+          currentTimeSeconds={store.currentTimeSeconds}
+          trackDurationSeconds={store.trackDurationSeconds}
+          resumeTrackIndex={currentResumeStats?.resumeTrackIndex}
+          resumeTimeSeconds={currentResumeStats?.resumeTimeSeconds}
+          playerError={store.playerError}
+          isOnline={store.isOnline}
+          onPlayStateChange={store.setPlayingState}
+          onPlaybackTick={store.recordPlaybackTick}
+          onAlbumEnded={store.handleAlbumEnded}
+          onPlayerError={store.setPlayerError}
+          onAlbumVerified={(id) => store.markAlbumLinkStatus(id, "ok")}
+          onStepRotation={store.stepRotation}
+          onSelectQueueAlbum={(id) =>
+            store.playAlbumFromContext(id, store.rotationPlaylistId)
+          }
+        />
+      </div>
+
+      {/* Modals */}
+      {quickAddOpen && (
+        <QuickAddModal
+          key={editingAlbum?.id ?? "new-album"}
+          open={quickAddOpen}
+          editingAlbum={editingAlbum}
+          playlists={store.playlists}
+          defaultPlaylistId={
+            store.activeView === "playlist" ? store.selectedPlaylistId : null
+          }
+          existingTags={allTagsList}
+          youtubeApiKey={store.settings.youtubeApiKey}
+          onClose={() => setQuickAddOpen(false)}
+          onSave={async (payload, assignIds) => {
+            const saved = await store.upsertAlbum(payload, []);
+            if (editingAlbum) {
+              // Sync playlist memberships cleanly
+              for (const pl of store.playlists) {
+                const currentlyIn = pl.albumIds.includes(saved.id);
+                const shouldBeIn = assignIds.includes(pl.id);
+                if (!currentlyIn && shouldBeIn) {
+                  await store.addAlbumToPlaylist(pl.id, saved.id);
+                } else if (currentlyIn && !shouldBeIn) {
+                  await store.removeAlbumFromPlaylist(pl.id, saved.id);
+                }
+              }
+            } else {
+              for (const plId of assignIds) {
+                await store.addAlbumToPlaylist(plId, saved.id);
+              }
+            }
+          }}
+          onDelete={store.deleteAlbum}
+        />
+      )}
+
+      {playlistModalOpen && (
+        <PlaylistModal
+          key={editingPlaylist?.id ?? "new-playlist"}
+          open={playlistModalOpen}
+          editingPlaylist={editingPlaylist}
+          onClose={() => setPlaylistModalOpen(false)}
+          onSave={async (payload) => {
+            if (payload.id) {
+              await store.updatePlaylist(payload.id, {
+                name: payload.name,
+                description: payload.description,
+                tags: payload.tags,
+                rotationMode: payload.rotationMode,
+              });
+            } else {
+              await store.createPlaylist({
+                name: payload.name,
+                description: payload.description,
+                tags: payload.tags,
+                rotationMode: payload.rotationMode,
+              });
+            }
+          }}
+          onDelete={store.deletePlaylist}
+        />
+      )}
+
+      {syncModalOpen && (
+        <DataSyncModal
+          key={syncInitialTab}
+          open={syncModalOpen}
+          initialTab={syncInitialTab}
+          albums={store.albums}
+          playlists={store.playlists}
+          savedQueries={store.savedQueries}
+          history={store.history}
+          settings={store.settings}
+          syncMeta={store.syncMeta}
+          hasLinkedFile={Boolean(store.linkedFileHandle)}
+          diskNeedsReconnect={store.diskNeedsReconnect}
+          diskModifiedExternally={store.diskModifiedExternally}
+          onClose={() => setSyncModalOpen(false)}
+          onUpdateSettings={store.updateSettings}
+          onImportDocument={store.importLibraryDocument}
+          onLinkExistingFile={store.linkExistingDiskFile}
+          onLinkNewFile={store.linkNewDiskFile}
+          onReconnectFile={store.reconnectDiskFile}
+          onUnlinkFile={store.unlinkDiskFile}
+          onSyncFromDisk={store.syncFromDisk}
+          onSyncToDisk={store.syncToDisk}
+        />
+      )}
+    </div>
+  );
+}

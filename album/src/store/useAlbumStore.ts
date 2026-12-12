@@ -1,0 +1,1180 @@
+import { create } from "zustand";
+import {
+  clearAllHistoryRecords,
+  deleteAlbumRecord,
+  deletePlaylistRecord,
+  deleteSavedQueryRecord,
+  loadFileHandleFromDb,
+  loadPersistedState,
+  putAlbum,
+  putPlaybackEvent,
+  putPlaylist,
+  putSavedQuery,
+  replaceLibraryCollections,
+  saveFileHandleToDb,
+  saveSettingsToDb,
+  saveSyncMetaToDb,
+  type SyncMetadata,
+} from "../db/indexedDb";
+import {
+  computeAlbumPlaybackStats,
+  type AlbumPlaybackStats,
+} from "../rotation/filter";
+import {
+  buildRotationQueue,
+  getAdjacentQueueAlbum,
+  moveAlbumInList,
+  moveAlbumToEdge,
+  reorderPlaylistAlbums,
+} from "../rotation/scheduler";
+import {
+  buildLibraryDocument,
+  mergeLibraries,
+  parseLibraryText,
+  serializeLibrary,
+  type MergeSummary,
+} from "../sync/codec";
+import {
+  checkDiskFileModified,
+  ensureFilePermission,
+  inferFormatFromFileName,
+  pickExistingLibraryFile,
+  pickNewLibraryFile,
+  queryFilePermission,
+  readLibraryFile,
+  writeLibraryFile,
+  type ExtendedFileSystemFileHandle,
+} from "../sync/fileAccess";
+import {
+  DEFAULT_ALBUM_SETTINGS,
+  canonicalAlbumId,
+  generateId,
+  normalizeTags,
+  type AlbumLinkStatus,
+  type AlbumRecord,
+  type AlbumSettings,
+  type GenrePlaylist,
+  type LibraryDocument,
+  type PlaybackEvent,
+  type RotationMode,
+  type SavedTagQuery,
+} from "../types/schema";
+import { deriveFallbackCoverUrl } from "../youtube/urlParser";
+
+export type ActiveView = "playlist" | "all" | "dusty" | "history";
+
+export interface TagFilterState {
+  searchText: string;
+  includeAll: string[];
+  includeAny: string[];
+  exclude: string[];
+}
+
+const EMPTY_TAG_FILTER: TagFilterState = {
+  searchText: "",
+  includeAll: [],
+  includeAny: [],
+  exclude: [],
+};
+
+interface AlbumStoreState {
+  hydrated: boolean;
+  albums: AlbumRecord[];
+  playlists: GenrePlaylist[];
+  savedQueries: SavedTagQuery[];
+  history: PlaybackEvent[];
+  settings: AlbumSettings;
+  syncMeta: SyncMetadata;
+  linkedFileHandle: ExtendedFileSystemFileHandle | null;
+  diskNeedsReconnect: boolean;
+  diskModifiedExternally: boolean;
+  syncNotice: string | null;
+
+  activeView: ActiveView;
+  selectedPlaylistId: string | null;
+  tagFilter: TagFilterState;
+
+  rotationQueue: string[];
+  rotationPlaylistId: string | null;
+  currentAlbumId: string | null;
+  isPlaying: boolean;
+  currentTrackIndex: number;
+  totalTracks: number;
+  currentTimeSeconds: number;
+  trackDurationSeconds: number;
+  activeSessionEventId: string | null;
+  playerError: string | null;
+  isOnline: boolean;
+
+  // Actions
+  hydrate: () => Promise<void>;
+  setActiveView: (view: ActiveView, playlistId?: string | null) => void;
+  setSyncNotice: (msg: string | null) => void;
+  setOnlineStatus: (online: boolean) => void;
+
+  // Playlists
+  createPlaylist: (input: {
+    name: string;
+    description: string;
+    tags: string[];
+    rotationMode: RotationMode;
+    albumIds?: string[];
+  }) => Promise<GenrePlaylist>;
+  updatePlaylist: (
+    id: string,
+    patch: Partial<
+      Pick<GenrePlaylist, "name" | "description" | "tags" | "rotationMode">
+    >,
+  ) => Promise<void>;
+  deletePlaylist: (id: string) => Promise<void>;
+  addAlbumToPlaylist: (
+    playlistId: string,
+    albumId: string,
+    position?: "top" | "bottom",
+  ) => Promise<void>;
+  removeAlbumFromPlaylist: (
+    playlistId: string,
+    albumId: string,
+  ) => Promise<void>;
+  movePlaylistAlbum: (
+    playlistId: string,
+    fromIndex: number,
+    toIndex: number,
+  ) => Promise<void>;
+  movePlaylistAlbumEdge: (
+    playlistId: string,
+    albumId: string,
+    edge: "top" | "bottom",
+  ) => Promise<void>;
+  reorderPlaylistByStrategy: (
+    playlistId: string,
+    strategy: "dusty" | "least-played" | "alpha" | "shuffle",
+  ) => Promise<void>;
+
+  // Albums
+  upsertAlbum: (
+    input: {
+      id?: string;
+      title: string;
+      artist: string;
+      year?: number;
+      youtubePlaylistId?: string;
+      youtubeVideoId?: string;
+      sourceUrl: string;
+      coverUrl?: string;
+      tags: string[];
+      notes?: string;
+      trackCount?: number;
+      durationSeconds?: number;
+    },
+    assignToPlaylistIds?: string[],
+  ) => Promise<AlbumRecord>;
+  deleteAlbum: (albumId: string) => Promise<void>;
+  markAlbumLinkStatus: (
+    albumId: string,
+    status: AlbumLinkStatus,
+    errorCode?: number,
+  ) => Promise<void>;
+
+  // Tag Filters & Saved Queries
+  setTagFilter: (patch: Partial<TagFilterState>) => void;
+  cycleTagFilter: (tag: string, target?: "includeAll" | "includeAny" | "exclude") => void;
+  clearTagFilter: () => void;
+  saveCurrentTagQuery: (name: string, description?: string) => Promise<void>;
+  applySavedTagQuery: (queryId: string) => void;
+  deleteSavedTagQuery: (queryId: string) => Promise<void>;
+
+  // Rotation & Player
+  startPlaylistRotation: (playlistId: string, startAlbumId?: string) => void;
+  startCustomRotation: (
+    albumIds: string[],
+    startAlbumId?: string,
+    mode?: RotationMode,
+  ) => void;
+  playAlbumFromContext: (albumId: string, playlistId?: string | null) => void;
+  queueAlbumNext: (albumId: string) => void;
+  stepRotation: (
+    direction: "next" | "prev",
+    markCurrentCompleted?: boolean,
+  ) => Promise<void>;
+  recordPlaybackTick: (payload: {
+    secondsDelta: number;
+    trackIndex: number;
+    trackTimeSeconds: number;
+    totalTracks: number;
+    trackDurationSeconds: number;
+  }) => Promise<void>;
+  handleAlbumEnded: () => Promise<void>;
+  setPlayingState: (isPlaying: boolean) => void;
+  setPlayerError: (message: string | null, errorCode?: number) => Promise<void>;
+  clearPlaybackHistory: () => Promise<void>;
+
+  // Settings & Sync
+  updateSettings: (patch: Partial<AlbumSettings>) => Promise<void>;
+  importLibraryDocument: (
+    doc: LibraryDocument,
+    mode: "merge" | "replace",
+    includeIncomingHistory?: boolean,
+  ) => Promise<MergeSummary>;
+  linkExistingDiskFile: () => Promise<MergeSummary | null>;
+  linkNewDiskFile: () => Promise<void>;
+  reconnectDiskFile: () => Promise<void>;
+  unlinkDiskFile: () => Promise<void>;
+  syncFromDisk: (mode?: "merge" | "replace") => Promise<MergeSummary | null>;
+  syncToDisk: () => Promise<void>;
+  checkDiskForExternalChanges: () => Promise<boolean>;
+}
+
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let lastHistoryWriteMs = 0;
+
+function scheduleAutoDiskSync(
+  get: () => AlbumStoreState,
+  reason: "library" | "history",
+) {
+  const state = get();
+  if (!state.linkedFileHandle || state.diskNeedsReconnect) return;
+  if (!state.syncMeta.autoSyncOnSave) return;
+  if (reason === "history" && !state.settings.includeHistoryInSyncFile) return;
+
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => {
+    void get().syncToDisk().catch(() => {
+      // Errors are surfaced via syncNotice inside syncToDisk if permission lapses
+    });
+  }, 600);
+}
+
+function getStatsMapFromState(
+  state: Pick<AlbumStoreState, "albums" | "history" | "settings">,
+): Map<string, AlbumPlaybackStats> {
+  return computeAlbumPlaybackStats(
+    state.albums,
+    state.history,
+    state.settings.dustyThresholdDays,
+  );
+}
+
+async function beginPlaybackSession(
+  get: () => AlbumStoreState,
+  set: (partial: Partial<AlbumStoreState>) => void,
+  albumId: string,
+  playlistId: string | null,
+) {
+  const state = get();
+  const stats = getStatsMapFromState(state).get(albumId);
+  const now = new Date().toISOString();
+  const newEvent: PlaybackEvent = {
+    id: generateId("play"),
+    albumId,
+    playlistId: playlistId ?? undefined,
+    startedAt: now,
+    durationPlayedSeconds: 0,
+    completed: false,
+    lastTrackIndex: stats?.resumeTrackIndex ?? 0,
+    lastTrackTimeSeconds: stats?.resumeTimeSeconds ?? 0,
+  };
+
+  const nextHistory = [newEvent, ...state.history];
+  set({
+    currentAlbumId: albumId,
+    isPlaying: true,
+    currentTrackIndex: stats?.resumeTrackIndex ?? 0,
+    currentTimeSeconds: stats?.resumeTimeSeconds ?? 0,
+    totalTracks: 0,
+    trackDurationSeconds: 0,
+    activeSessionEventId: newEvent.id,
+    playerError: null,
+    history: nextHistory,
+  });
+
+  if (playlistId) {
+    const pl = state.playlists.find((p) => p.id === playlistId);
+    if (pl) {
+      const updatedPl: GenrePlaylist = {
+        ...pl,
+        cursorAlbumId: albumId,
+        updatedAt: now,
+      };
+      set({
+        playlists: get().playlists.map((p) =>
+          p.id === playlistId ? updatedPl : p,
+        ),
+      });
+      await putPlaylist(updatedPl);
+    }
+  }
+
+  await putPlaybackEvent(newEvent);
+  scheduleAutoDiskSync(get, "history");
+}
+
+export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
+  hydrated: false,
+  albums: [],
+  playlists: [],
+  savedQueries: [],
+  history: [],
+  settings: DEFAULT_ALBUM_SETTINGS,
+  syncMeta: {},
+  linkedFileHandle: null,
+  diskNeedsReconnect: false,
+  diskModifiedExternally: false,
+  syncNotice: null,
+
+  activeView: "playlist",
+  selectedPlaylistId: null,
+  tagFilter: EMPTY_TAG_FILTER,
+
+  rotationQueue: [],
+  rotationPlaylistId: null,
+  currentAlbumId: null,
+  isPlaying: false,
+  currentTrackIndex: 0,
+  totalTracks: 0,
+  currentTimeSeconds: 0,
+  trackDurationSeconds: 0,
+  activeSessionEventId: null,
+  playerError: null,
+  isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
+
+  hydrate: async () => {
+    if (get().hydrated) return;
+    try {
+      const [persisted, fileHandle] = await Promise.all([
+        loadPersistedState(),
+        loadFileHandleFromDb().catch(() => null),
+      ]);
+
+      const extHandle = fileHandle as ExtendedFileSystemFileHandle | null;
+      let diskNeedsReconnect = false;
+      let diskModifiedExternally = false;
+
+      if (extHandle) {
+        const perm = await queryFilePermission(extHandle, "readwrite");
+        if (perm !== "granted") {
+          diskNeedsReconnect = true;
+        } else {
+          try {
+            const check = await checkDiskFileModified(
+              extHandle,
+              persisted.syncMeta.lastFileModifiedMs,
+            );
+            diskModifiedExternally = check.modified;
+          } catch {
+            diskNeedsReconnect = true;
+          }
+        }
+      }
+
+      const firstPlaylistId = persisted.playlists[0]?.id ?? null;
+
+      set({
+        hydrated: true,
+        albums: persisted.albums,
+        playlists: persisted.playlists,
+        savedQueries: persisted.savedQueries,
+        history: persisted.history,
+        settings: persisted.settings,
+        syncMeta: persisted.syncMeta,
+        linkedFileHandle: extHandle,
+        diskNeedsReconnect,
+        diskModifiedExternally,
+        selectedPlaylistId: firstPlaylistId,
+        activeView: firstPlaylistId ? "playlist" : "all",
+      });
+    } catch {
+      set({ hydrated: true });
+    }
+  },
+
+  setActiveView: (view, playlistId) =>
+    set((state) => ({
+      activeView: view,
+      selectedPlaylistId:
+        playlistId !== undefined ? playlistId : state.selectedPlaylistId,
+    })),
+
+  setSyncNotice: (msg) => set({ syncNotice: msg }),
+
+  setOnlineStatus: (online) => set({ isOnline: online }),
+
+  createPlaylist: async (input) => {
+    const now = new Date().toISOString();
+    const playlist: GenrePlaylist = {
+      id: generateId("pl"),
+      name: input.name.trim(),
+      description: input.description.trim(),
+      tags: normalizeTags(input.tags),
+      rotationMode: input.rotationMode,
+      albumIds: Array.from(new Set(input.albumIds ?? [])),
+      createdAt: now,
+      updatedAt: now,
+    };
+    set((state) => ({
+      playlists: [...state.playlists, playlist],
+      selectedPlaylistId: playlist.id,
+      activeView: "playlist",
+    }));
+    await putPlaylist(playlist);
+    scheduleAutoDiskSync(get, "library");
+    return playlist;
+  },
+
+  updatePlaylist: async (id, patch) => {
+    const existing = get().playlists.find((p) => p.id === id);
+    if (!existing) return;
+    const updated: GenrePlaylist = {
+      ...existing,
+      ...patch,
+      name: patch.name !== undefined ? patch.name.trim() : existing.name,
+      description:
+        patch.description !== undefined
+          ? patch.description.trim()
+          : existing.description,
+      tags: patch.tags !== undefined ? normalizeTags(patch.tags) : existing.tags,
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === id ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  deletePlaylist: async (id) => {
+    set((state) => {
+      const nextPlaylists = state.playlists.filter((p) => p.id !== id);
+      const nextSelected =
+        state.selectedPlaylistId === id
+          ? (nextPlaylists[0]?.id ?? null)
+          : state.selectedPlaylistId;
+      return {
+        playlists: nextPlaylists,
+        selectedPlaylistId: nextSelected,
+        activeView:
+          state.selectedPlaylistId === id && !nextSelected
+            ? "all"
+            : state.activeView,
+      };
+    });
+    await deletePlaylistRecord(id);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  addAlbumToPlaylist: async (playlistId, albumId, position = "bottom") => {
+    const pl = get().playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    if (pl.albumIds.includes(albumId)) return;
+    const albumIds =
+      position === "top"
+        ? [albumId, ...pl.albumIds]
+        : [...pl.albumIds, albumId];
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumIds,
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  removeAlbumFromPlaylist: async (playlistId, albumId) => {
+    const pl = get().playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumIds: pl.albumIds.filter((id) => id !== albumId),
+      cursorAlbumId:
+        pl.cursorAlbumId === albumId ? undefined : pl.cursorAlbumId,
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  movePlaylistAlbum: async (playlistId, fromIndex, toIndex) => {
+    const pl = get().playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const nextIds = moveAlbumInList(pl.albumIds, fromIndex, toIndex);
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumIds: nextIds,
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+      rotationQueue:
+        state.rotationPlaylistId === playlistId && pl.rotationMode === "sequential"
+          ? nextIds
+          : state.rotationQueue,
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  movePlaylistAlbumEdge: async (playlistId, albumId, edge) => {
+    const pl = get().playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const nextIds = moveAlbumToEdge(pl.albumIds, albumId, edge);
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumIds: nextIds,
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  reorderPlaylistByStrategy: async (playlistId, strategy) => {
+    const state = get();
+    const pl = state.playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const albumMap = new Map(state.albums.map((a) => [a.id, a]));
+    const statsMap = getStatsMapFromState(state);
+    const nextIds = reorderPlaylistAlbums(
+      pl.albumIds,
+      strategy,
+      albumMap,
+      statsMap,
+    );
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumIds: nextIds,
+      updatedAt: new Date().toISOString(),
+    };
+    set((s) => ({
+      playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  upsertAlbum: async (input, assignToPlaylistIds = []) => {
+    const now = new Date().toISOString();
+    const id = canonicalAlbumId({
+      id: input.id,
+      youtubePlaylistId: input.youtubePlaylistId,
+      youtubeVideoId: input.youtubeVideoId,
+    });
+    const existing = get().albums.find((a) => a.id === id);
+
+    const record: AlbumRecord = {
+      ...existing,
+      id,
+      title: input.title.trim(),
+      artist: input.artist.trim() || "Unknown Artist",
+      year: input.year,
+      youtubePlaylistId: input.youtubePlaylistId?.trim() || undefined,
+      youtubeVideoId: input.youtubeVideoId?.trim() || undefined,
+      sourceUrl: input.sourceUrl.trim(),
+      coverUrl: deriveFallbackCoverUrl({
+        coverUrl: input.coverUrl ?? existing?.coverUrl,
+        youtubeVideoId: input.youtubeVideoId ?? existing?.youtubeVideoId,
+      }),
+      tags: normalizeTags(input.tags),
+      notes: input.notes?.trim() || undefined,
+      trackCount: input.trackCount ?? existing?.trackCount,
+      durationSeconds: input.durationSeconds ?? existing?.durationSeconds,
+      linkStatus: existing?.linkStatus ?? "unverified",
+      addedAt: existing?.addedAt ?? now,
+    };
+
+    set((state) => ({
+      albums: existing
+        ? state.albums.map((a) => (a.id === id ? record : a))
+        : [record, ...state.albums],
+    }));
+    await putAlbum(record);
+
+    for (const plId of assignToPlaylistIds) {
+      await get().addAlbumToPlaylist(plId, record.id, "bottom");
+    }
+
+    scheduleAutoDiskSync(get, "library");
+    return record;
+  },
+
+  deleteAlbum: async (albumId) => {
+    const state = get();
+    const touchedPlaylists: GenrePlaylist[] = [];
+    const nextPlaylists = state.playlists.map((pl) => {
+      if (!pl.albumIds.includes(albumId)) return pl;
+      const updated: GenrePlaylist = {
+        ...pl,
+        albumIds: pl.albumIds.filter((id) => id !== albumId),
+        cursorAlbumId:
+          pl.cursorAlbumId === albumId ? undefined : pl.cursorAlbumId,
+        updatedAt: new Date().toISOString(),
+      };
+      touchedPlaylists.push(updated);
+      return updated;
+    });
+
+    set({
+      albums: state.albums.filter((a) => a.id !== albumId),
+      playlists: nextPlaylists,
+      rotationQueue: state.rotationQueue.filter((id) => id !== albumId),
+      currentAlbumId:
+        state.currentAlbumId === albumId ? null : state.currentAlbumId,
+      isPlaying: state.currentAlbumId === albumId ? false : state.isPlaying,
+    });
+
+    await deleteAlbumRecord(albumId);
+    for (const pl of touchedPlaylists) {
+      await putPlaylist(pl);
+    }
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  markAlbumLinkStatus: async (albumId, status, errorCode) => {
+    const album = get().albums.find((a) => a.id === albumId);
+    if (!album) return;
+    if (album.linkStatus === status && album.linkErrorCode === errorCode) return;
+    const updated: AlbumRecord = {
+      ...album,
+      linkStatus: status,
+      linkErrorCode: errorCode,
+    };
+    set((state) => ({
+      albums: state.albums.map((a) => (a.id === albumId ? updated : a)),
+    }));
+    await putAlbum(updated);
+  },
+
+  setTagFilter: (patch) =>
+    set((state) => ({
+      tagFilter: { ...state.tagFilter, ...patch },
+    })),
+
+  cycleTagFilter: (tag, target) =>
+    set((state) => {
+      const f = state.tagFilter;
+      const inAll = f.includeAll.includes(tag);
+      const inAny = f.includeAny.includes(tag);
+      const inExc = f.exclude.includes(tag);
+
+      const withoutTag = {
+        ...f,
+        includeAll: f.includeAll.filter((t) => t !== tag),
+        includeAny: f.includeAny.filter((t) => t !== tag),
+        exclude: f.exclude.filter((t) => t !== tag),
+      };
+
+      if (target) {
+        const alreadyInTarget =
+          (target === "includeAll" && inAll) ||
+          (target === "includeAny" && inAny) ||
+          (target === "exclude" && inExc);
+        if (alreadyInTarget) return { tagFilter: withoutTag };
+        return {
+          tagFilter: {
+            ...withoutTag,
+            [target]: [...withoutTag[target], tag],
+          },
+        };
+      }
+
+      // Cycle: None -> includeAll (AND) -> includeAny (OR) -> exclude (NOT) -> None
+      if (!inAll && !inAny && !inExc) {
+        return {
+          tagFilter: { ...withoutTag, includeAll: [...withoutTag.includeAll, tag] },
+        };
+      }
+      if (inAll) {
+        return {
+          tagFilter: { ...withoutTag, includeAny: [...withoutTag.includeAny, tag] },
+        };
+      }
+      if (inAny) {
+        return {
+          tagFilter: { ...withoutTag, exclude: [...withoutTag.exclude, tag] },
+        };
+      }
+      return { tagFilter: withoutTag };
+    }),
+
+  clearTagFilter: () => set({ tagFilter: EMPTY_TAG_FILTER }),
+
+  saveCurrentTagQuery: async (name, description) => {
+    const f = get().tagFilter;
+    const query: SavedTagQuery = {
+      id: generateId("qry"),
+      name: name.trim(),
+      description: description?.trim() || undefined,
+      includeAll: f.includeAll,
+      includeAny: f.includeAny,
+      exclude: f.exclude,
+      createdAt: new Date().toISOString(),
+    };
+    set((state) => ({ savedQueries: [...state.savedQueries, query] }));
+    await putSavedQuery(query);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  applySavedTagQuery: (queryId) => {
+    const q = get().savedQueries.find((item) => item.id === queryId);
+    if (!q) return;
+    set({
+      activeView: "all",
+      tagFilter: {
+        searchText: "",
+        includeAll: q.includeAll,
+        includeAny: q.includeAny,
+        exclude: q.exclude,
+      },
+    });
+  },
+
+  deleteSavedTagQuery: async (queryId) => {
+    set((state) => ({
+      savedQueries: state.savedQueries.filter((q) => q.id !== queryId),
+    }));
+    await deleteSavedQueryRecord(queryId);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  startPlaylistRotation: (playlistId, startAlbumId) => {
+    const state = get();
+    const pl = state.playlists.find((p) => p.id === playlistId);
+    if (!pl || pl.albumIds.length === 0) return;
+    const existingSet = new Set(state.albums.map((a) => a.id));
+    const validIds = pl.albumIds.filter((id) => existingSet.has(id));
+    if (validIds.length === 0) return;
+
+    const statsMap = getStatsMapFromState(state);
+    const chosenStart =
+      startAlbumId && validIds.includes(startAlbumId)
+        ? startAlbumId
+        : pl.cursorAlbumId && validIds.includes(pl.cursorAlbumId)
+          ? pl.cursorAlbumId
+          : undefined;
+
+    const queue = buildRotationQueue(validIds, pl.rotationMode, statsMap, {
+      startAlbumId: chosenStart,
+    });
+    if (queue.length === 0) return;
+
+    set({
+      rotationQueue: queue,
+      rotationPlaylistId: playlistId,
+    });
+    void beginPlaybackSession(get, set, queue[0], playlistId);
+  },
+
+  startCustomRotation: (albumIds, startAlbumId, mode = "dusty-first") => {
+    const state = get();
+    const statsMap = getStatsMapFromState(state);
+    const queue = buildRotationQueue(albumIds, mode, statsMap, {
+      startAlbumId,
+    });
+    if (queue.length === 0) return;
+
+    set({
+      rotationQueue: queue,
+      rotationPlaylistId: null,
+    });
+    void beginPlaybackSession(get, set, queue[0], null);
+  },
+
+  playAlbumFromContext: (albumId, playlistId) => {
+    const state = get();
+    if (playlistId) {
+      get().startPlaylistRotation(playlistId, albumId);
+      return;
+    }
+    const queue = state.rotationQueue.includes(albumId)
+      ? state.rotationQueue
+      : [albumId, ...state.rotationQueue];
+    set({ rotationQueue: queue, rotationPlaylistId: null });
+    void beginPlaybackSession(get, set, albumId, null);
+  },
+
+  queueAlbumNext: (albumId) => {
+    set((state) => {
+      if (!state.currentAlbumId) {
+        return { rotationQueue: [albumId] };
+      }
+      const filtered = state.rotationQueue.filter((id) => id !== albumId);
+      const currentIdx = filtered.indexOf(state.currentAlbumId);
+      if (currentIdx === -1) {
+        return { rotationQueue: [state.currentAlbumId, albumId, ...filtered] };
+      }
+      const next = [
+        ...filtered.slice(0, currentIdx + 1),
+        albumId,
+        ...filtered.slice(currentIdx + 1),
+      ];
+      return { rotationQueue: next };
+    });
+  },
+
+  stepRotation: async (direction, markCurrentCompleted = false) => {
+    const state = get();
+    if (markCurrentCompleted && state.activeSessionEventId) {
+      const currentEv = state.history.find(
+        (h) => h.id === state.activeSessionEventId,
+      );
+      if (currentEv) {
+        const finished: PlaybackEvent = {
+          ...currentEv,
+          endedAt: new Date().toISOString(),
+          completed: true,
+        };
+        set((s) => ({
+          history: s.history.map((h) => (h.id === finished.id ? finished : h)),
+        }));
+        await putPlaybackEvent(finished);
+      }
+    }
+
+    const nextId = getAdjacentQueueAlbum(
+      state.rotationQueue,
+      state.currentAlbumId,
+      direction,
+    );
+    if (!nextId) return;
+    await beginPlaybackSession(get, set, nextId, state.rotationPlaylistId);
+  },
+
+  recordPlaybackTick: async ({
+    secondsDelta,
+    trackIndex,
+    trackTimeSeconds,
+    totalTracks,
+    trackDurationSeconds,
+  }) => {
+    const state = get();
+    set({
+      currentTrackIndex: trackIndex,
+      currentTimeSeconds: trackTimeSeconds,
+      totalTracks,
+      trackDurationSeconds,
+    });
+
+    const evId = state.activeSessionEventId;
+    if (!evId) return;
+
+    const currentEv = state.history.find((h) => h.id === evId);
+    if (!currentEv) return;
+
+    const updated: PlaybackEvent = {
+      ...currentEv,
+      durationPlayedSeconds:
+        currentEv.durationPlayedSeconds + Math.max(0, secondsDelta),
+      lastTrackIndex: trackIndex,
+      lastTrackTimeSeconds: Math.floor(trackTimeSeconds),
+      endedAt: new Date().toISOString(),
+    };
+
+    set((s) => ({
+      history: s.history.map((h) => (h.id === evId ? updated : h)),
+    }));
+
+    const nowMs = Date.now();
+    if (nowMs - lastHistoryWriteMs >= 10_000) {
+      lastHistoryWriteMs = nowMs;
+      await putPlaybackEvent(updated);
+      scheduleAutoDiskSync(get, "history");
+    }
+  },
+
+  handleAlbumEnded: async () => {
+    const state = get();
+    if (state.activeSessionEventId) {
+      const currentEv = state.history.find(
+        (h) => h.id === state.activeSessionEventId,
+      );
+      if (currentEv) {
+        const completedEv: PlaybackEvent = {
+          ...currentEv,
+          endedAt: new Date().toISOString(),
+          completed: true,
+        };
+        set((s) => ({
+          history: s.history.map((h) =>
+            h.id === completedEv.id ? completedEv : h,
+          ),
+        }));
+        await putPlaybackEvent(completedEv);
+        scheduleAutoDiskSync(get, "history");
+      }
+    }
+
+    if (state.settings.autoAdvanceOnAlbumEnd && state.rotationQueue.length > 1) {
+      await get().stepRotation("next", false);
+    } else {
+      set({ isPlaying: false });
+    }
+  },
+
+  setPlayingState: (isPlaying) => set({ isPlaying }),
+
+  setPlayerError: async (message, errorCode) => {
+    const state = get();
+    set({ playerError: message });
+    if (message && state.currentAlbumId) {
+      await get().markAlbumLinkStatus(state.currentAlbumId, "error", errorCode);
+      if (state.settings.autoSkipErrorAlbums && state.rotationQueue.length > 1) {
+        await get().stepRotation("next", false);
+      }
+    }
+  },
+
+  clearPlaybackHistory: async () => {
+    set({ history: [], activeSessionEventId: null });
+    await clearAllHistoryRecords();
+    scheduleAutoDiskSync(get, "history");
+  },
+
+  updateSettings: async (patch) => {
+    const next: AlbumSettings = { ...get().settings, ...patch };
+    set({ settings: next });
+    await saveSettingsToDb(next);
+  },
+
+  importLibraryDocument: async (
+    doc,
+    mode,
+    includeIncomingHistory = false,
+  ) => {
+    const state = get();
+    const merged = mergeLibraries(
+      {
+        albums: state.albums,
+        playlists: state.playlists,
+        savedQueries: state.savedQueries,
+        history: state.history,
+      },
+      doc,
+      mode,
+      { includeIncomingHistory },
+    );
+
+    const nextSelectedPlaylistId =
+      state.selectedPlaylistId &&
+      merged.playlists.some((p) => p.id === state.selectedPlaylistId)
+        ? state.selectedPlaylistId
+        : (merged.playlists[0]?.id ?? null);
+
+    set({
+      albums: merged.albums,
+      playlists: merged.playlists,
+      savedQueries: merged.savedQueries,
+      history: merged.history,
+      selectedPlaylistId: nextSelectedPlaylistId,
+      activeView:
+        state.activeView === "playlist" && !nextSelectedPlaylistId
+          ? "all"
+          : state.activeView,
+    });
+
+    await replaceLibraryCollections({
+      albums: merged.albums,
+      playlists: merged.playlists,
+      savedQueries: merged.savedQueries,
+      history: includeIncomingHistory ? merged.history : undefined,
+    });
+
+    scheduleAutoDiskSync(get, "library");
+    return merged.summary;
+  },
+
+  linkExistingDiskFile: async () => {
+    const handle = await pickExistingLibraryFile();
+    const granted = await ensureFilePermission(handle, "readwrite");
+    if (!granted) {
+      throw new Error("Permission was not granted for the selected file.");
+    }
+    const { text, lastModified, format, name } = await readLibraryFile(handle);
+    const trimmed = text.trim();
+    let summary: MergeSummary | null = null;
+
+    if (trimmed) {
+      const parsed = parseLibraryText(trimmed, format);
+      summary = await get().importLibraryDocument(
+        parsed.document,
+        "merge",
+        false,
+      );
+    }
+
+    const syncMeta: SyncMetadata = {
+      linkedFileName: name,
+      lastSyncedAt: new Date().toISOString(),
+      lastFileModifiedMs: lastModified,
+      autoSyncOnSave: true,
+    };
+
+    set({
+      linkedFileHandle: handle,
+      diskNeedsReconnect: false,
+      diskModifiedExternally: false,
+      syncMeta,
+      syncNotice: `Linked local file "${name}".`,
+    });
+
+    await Promise.all([
+      saveFileHandleToDb(handle),
+      saveSyncMetaToDb(syncMeta),
+    ]);
+
+    return summary;
+  },
+
+  linkNewDiskFile: async () => {
+    const handle = await pickNewLibraryFile("woundup-albums.yaml");
+    const granted = await ensureFilePermission(handle, "readwrite");
+    if (!granted) {
+      throw new Error("Write permission was not granted.");
+    }
+
+    const state = get();
+    const doc = buildLibraryDocument({
+      albums: state.albums,
+      playlists: state.playlists,
+      savedQueries: state.savedQueries,
+      playbackHistory: state.history,
+      includeHistory: state.settings.includeHistoryInSyncFile,
+    });
+    const format = inferFormatFromFileName(handle.name);
+    const serialized = serializeLibrary(doc, format);
+    const { lastModified } = await writeLibraryFile(handle, serialized);
+
+    const syncMeta: SyncMetadata = {
+      linkedFileName: handle.name,
+      lastSyncedAt: new Date().toISOString(),
+      lastFileModifiedMs: lastModified,
+      autoSyncOnSave: true,
+    };
+
+    set({
+      linkedFileHandle: handle,
+      diskNeedsReconnect: false,
+      diskModifiedExternally: false,
+      syncMeta,
+      syncNotice: `Created & linked "${handle.name}".`,
+    });
+
+    await Promise.all([
+      saveFileHandleToDb(handle),
+      saveSyncMetaToDb(syncMeta),
+    ]);
+  },
+
+  reconnectDiskFile: async () => {
+    const handle = get().linkedFileHandle;
+    if (!handle) return;
+    const granted = await ensureFilePermission(handle, "readwrite");
+    if (!granted) {
+      set({ syncNotice: "Permission denied when reconnecting local file." });
+      return;
+    }
+    const check = await checkDiskFileModified(
+      handle,
+      get().syncMeta.lastFileModifiedMs,
+    );
+    set({
+      diskNeedsReconnect: false,
+      diskModifiedExternally: check.modified,
+      syncNotice: check.modified
+        ? "Reconnected. Disk file has newer external edits ready to load."
+        : `Reconnected "${handle.name}".`,
+    });
+  },
+
+  unlinkDiskFile: async () => {
+    set({
+      linkedFileHandle: null,
+      diskNeedsReconnect: false,
+      diskModifiedExternally: false,
+      syncMeta: {},
+      syncNotice: "Unlinked local disk file.",
+    });
+    await Promise.all([saveFileHandleToDb(null), saveSyncMetaToDb({})]);
+  },
+
+  syncFromDisk: async (mode = "merge") => {
+    const handle = get().linkedFileHandle;
+    if (!handle) return null;
+    const granted = await ensureFilePermission(handle, "readwrite");
+    if (!granted) {
+      set({ diskNeedsReconnect: true });
+      return null;
+    }
+    const { text, lastModified, format, name } = await readLibraryFile(handle);
+    const parsed = parseLibraryText(text, format);
+    const summary = await get().importLibraryDocument(
+      parsed.document,
+      mode,
+      false,
+    );
+
+    const nextMeta: SyncMetadata = {
+      ...get().syncMeta,
+      linkedFileName: name,
+      lastSyncedAt: new Date().toISOString(),
+      lastFileModifiedMs: lastModified,
+    };
+    set({
+      syncMeta: nextMeta,
+      diskModifiedExternally: false,
+      syncNotice: `Loaded disk changes from "${name}" (+${summary.albumsAdded} albums, ${summary.albumsUpdated} updated).`,
+    });
+    await saveSyncMetaToDb(nextMeta);
+    return summary;
+  },
+
+  syncToDisk: async () => {
+    const state = get();
+    const handle = state.linkedFileHandle;
+    if (!handle) return;
+    const doc = buildLibraryDocument({
+      albums: state.albums,
+      playlists: state.playlists,
+      savedQueries: state.savedQueries,
+      playbackHistory: state.history,
+      includeHistory: state.settings.includeHistoryInSyncFile,
+    });
+    const format = inferFormatFromFileName(handle.name);
+    const content = serializeLibrary(doc, format);
+    const { lastModified } = await writeLibraryFile(handle, content);
+    const nextMeta: SyncMetadata = {
+      ...state.syncMeta,
+      linkedFileName: handle.name,
+      lastSyncedAt: new Date().toISOString(),
+      lastFileModifiedMs: lastModified,
+    };
+    set({
+      syncMeta: nextMeta,
+      diskModifiedExternally: false,
+    });
+    await saveSyncMetaToDb(nextMeta);
+  },
+
+  checkDiskForExternalChanges: async () => {
+    const state = get();
+    if (!state.linkedFileHandle || state.diskNeedsReconnect) return false;
+    try {
+      const check = await checkDiskFileModified(
+        state.linkedFileHandle,
+        state.syncMeta.lastFileModifiedMs,
+      );
+      if (check.modified !== state.diskModifiedExternally) {
+        set({ diskModifiedExternally: check.modified });
+      }
+      return check.modified;
+    } catch {
+      return false;
+    }
+  },
+}));

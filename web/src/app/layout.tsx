@@ -33,9 +33,7 @@ export default function RootLayout({
         {/* Content Layer */}
         <div className="relative z-10 flex flex-col min-h-full flex-1">
           <Navbar />
-          <main className="flex-1 flex flex-col">
-            {children}
-          </main>
+          <main className="flex-1 flex flex-col">{children}</main>
           <Footer />
         </div>
       </body>
