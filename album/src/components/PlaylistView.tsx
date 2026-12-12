@@ -16,11 +16,13 @@ import {
   Play,
   Plus,
   Shuffle,
+  Trash2,
   Upload,
 } from "lucide-react";
 import {
   collectTagFacets,
   filterAlbums,
+  getOrphanedAlbums,
   type AlbumPlaybackStats,
 } from "../rotation/filter";
 import type { ActiveView, TagFilterState } from "../store/useAlbumStore";
@@ -56,6 +58,8 @@ interface PlaylistViewProps {
   onChangeViewMode: (mode: ViewMode) => void;
   onUpdatePlaylistMode: (playlistId: string, mode: RotationMode) => void;
   onEditPlaylist: (playlist: GenrePlaylist) => void;
+  onDeletePlaylist?: (playlist: GenrePlaylist) => void;
+  onCleanOrphanedAlbums: () => Promise<number>;
   onStartPlaylistRotation: (playlistId: string, startAlbumId?: string) => void;
   onStartCustomRotation: (albumIds: string[], mode?: RotationMode) => void;
   onPlayAlbum: (albumId: string, playlistId?: string | null) => void;
@@ -113,6 +117,8 @@ export function PlaylistView({
   onChangeViewMode,
   onUpdatePlaylistMode,
   onEditPlaylist,
+  onDeletePlaylist,
+  onCleanOrphanedAlbums,
   onStartPlaylistRotation,
   onStartCustomRotation,
   onPlayAlbum,
@@ -140,6 +146,12 @@ export function PlaylistView({
   const [showRefLinks, setShowRefLinks] = useState(false);
   const [copiedMissing, setCopiedMissing] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
+  const [confirmClean, setConfirmClean] = useState(false);
+
+  const orphanedAlbums = useMemo(
+    () => getOrphanedAlbums(albums, playlists),
+    [albums, playlists],
+  );
 
   const albumMap = useMemo(
     () => new Map(albums.map((a) => [a.id, a])),
@@ -314,6 +326,16 @@ export function PlaylistView({
                 >
                   <Pencil size={13} />
                 </button>
+                {onDeletePlaylist && (
+                  <button
+                    type="button"
+                    onClick={() => onDeletePlaylist(playlist)}
+                    className="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-700/60"
+                    title="Delete playlist"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
               </div>
 
               {playlist.description ? (
@@ -592,6 +614,29 @@ export function PlaylistView({
                 </button>
               )}
 
+              {activeView === "all" && (
+                <button
+                  type="button"
+                  disabled={orphanedAlbums.length === 0}
+                  onClick={() => setConfirmClean((v) => !v)}
+                  title={
+                    orphanedAlbums.length > 0
+                      ? `Remove ${orphanedAlbums.length} album(s) not in any active playlist`
+                      : "Every album belongs to an active playlist"
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded border text-xs font-bold uppercase transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    confirmClean && orphanedAlbums.length > 0
+                      ? "bg-rose-950 border-rose-500 text-rose-200"
+                      : orphanedAlbums.length > 0
+                        ? "bg-slate-950 border-rose-700/60 text-rose-300 hover:bg-rose-950/60 hover:border-rose-500"
+                        : "bg-slate-950 border-slate-800 text-slate-500"
+                  }`}
+                >
+                  <Trash2 size={13} />
+                  Clean Library ({orphanedAlbums.length})
+                </button>
+              )}
+
               <button
                 type="button"
                 disabled={playableCount === 0}
@@ -633,6 +678,46 @@ export function PlaylistView({
               </div>
             </div>
           </div>
+
+          {activeView === "all" && confirmClean && orphanedAlbums.length > 0 && (
+            <div className="bg-rose-950/35 border border-rose-700/60 rounded p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="space-y-1 min-w-0">
+                <div className="font-bold text-rose-200 uppercase">
+                  Remove {orphanedAlbums.length} album
+                  {orphanedAlbums.length === 1 ? "" : "s"} not in any active
+                  playlist?
+                </div>
+                <p className="text-[11px] text-slate-300 truncate">
+                  {orphanedAlbums
+                    .slice(0, 4)
+                    .map((a) => `${a.artist} — ${a.title}`)
+                    .join(" · ")}
+                  {orphanedAlbums.length > 4
+                    ? ` · +${orphanedAlbums.length - 4} more`
+                    : ""}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onCleanOrphanedAlbums();
+                    setConfirmClean(false);
+                  }}
+                  className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
+                >
+                  Confirm Remove ({orphanedAlbums.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClean(false)}
+                  className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           <TagFilterBar
             filter={tagFilter}

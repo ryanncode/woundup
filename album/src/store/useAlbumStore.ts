@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import {
   clearAllHistoryRecords,
-  deleteAlbumRecord,
+  deleteAlbumRecords,
   deletePlaylistRecord,
   deleteSavedQueryRecord,
   loadFileHandleFromDb,
@@ -18,6 +18,8 @@ import {
 } from "../db/indexedDb";
 import {
   computeAlbumPlaybackStats,
+  getOrphanedAlbums,
+  getPlaylistDeletionImpact,
   type AlbumPlaybackStats,
 } from "../rotation/filter";
 import {
@@ -147,7 +149,10 @@ interface AlbumStoreState {
       >
     >,
   ) => Promise<void>;
-  deletePlaylist: (id: string) => Promise<void>;
+  deletePlaylist: (
+    id: string,
+    options?: { removeOrphanedAlbums?: boolean },
+  ) => Promise<void>;
   addAlbumToPlaylist: (
     playlistId: string,
     albumId: string,
@@ -201,6 +206,7 @@ interface AlbumStoreState {
     rawUrlOrId: string,
   ) => Promise<{ ok: boolean; error?: string; targetAlbumId?: string }>;
   deleteAlbum: (albumId: string) => Promise<void>;
+  cleanOrphanedAlbums: () => Promise<number>;
   markAlbumLinkStatus: (
     albumId: string,
     status: AlbumLinkStatus,
@@ -353,6 +359,55 @@ async function beginPlaybackSession(
   scheduleAutoDiskSync(get, "history");
 }
 
+function applyAlbumRemoval(
+  state: AlbumStoreState,
+  removedIdSet: ReadonlySet<string>,
+  candidatePlaylists: GenrePlaylist[],
+) {
+  const touchedPlaylists: GenrePlaylist[] = [];
+  const playlists = candidatePlaylists.map((pl) => {
+    if (!pl.albumIds.some((id) => removedIdSet.has(id))) return pl;
+    const nextTiers = pl.albumTiers ? { ...pl.albumTiers } : undefined;
+    if (nextTiers) {
+      for (const removedId of removedIdSet) {
+        delete nextTiers[removedId];
+      }
+    }
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumIds: pl.albumIds.filter((id) => !removedIdSet.has(id)),
+      albumTiers:
+        nextTiers && Object.keys(nextTiers).length > 0 ? nextTiers : undefined,
+      cursorAlbumId:
+        pl.cursorAlbumId && removedIdSet.has(pl.cursorAlbumId)
+          ? undefined
+          : pl.cursorAlbumId,
+      updatedAt: new Date().toISOString(),
+    };
+    touchedPlaylists.push(updated);
+    return updated;
+  });
+
+  const currentWasRemoved = Boolean(
+    state.currentAlbumId && removedIdSet.has(state.currentAlbumId),
+  );
+
+  return {
+    albums: state.albums.filter((a) => !removedIdSet.has(a.id)),
+    playlists,
+    touchedPlaylists,
+    rotationQueue: state.rotationQueue.filter((id) => !removedIdSet.has(id)),
+    currentAlbumId: currentWasRemoved ? null : state.currentAlbumId,
+    isPlaying: currentWasRemoved ? false : state.isPlaying,
+    currentTrackIndex: currentWasRemoved ? 0 : state.currentTrackIndex,
+    totalTracks: currentWasRemoved ? 0 : state.totalTracks,
+    currentTimeSeconds: currentWasRemoved ? 0 : state.currentTimeSeconds,
+    trackDurationSeconds: currentWasRemoved ? 0 : state.trackDurationSeconds,
+    activeSessionEventId: currentWasRemoved ? null : state.activeSessionEventId,
+    playerError: currentWasRemoved ? null : state.playerError,
+  };
+}
+
 export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   hydrated: false,
   albums: [],
@@ -489,23 +544,65 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     scheduleAutoDiskSync(get, "library");
   },
 
-  deletePlaylist: async (id) => {
-    set((state) => {
-      const nextPlaylists = state.playlists.filter((p) => p.id !== id);
-      const nextSelected =
-        state.selectedPlaylistId === id
-          ? (nextPlaylists[0]?.id ?? null)
-          : state.selectedPlaylistId;
-      return {
-        playlists: nextPlaylists,
-        selectedPlaylistId: nextSelected,
-        activeView:
-          state.selectedPlaylistId === id && !nextSelected
-            ? "all"
-            : state.activeView,
-      };
+  deletePlaylist: async (id, options) => {
+    const state = get();
+    const target = state.playlists.find((p) => p.id === id);
+    if (!target) return;
+
+    const remainingPlaylists = state.playlists.filter((p) => p.id !== id);
+    const removedAlbumIds = options?.removeOrphanedAlbums
+      ? getPlaylistDeletionImpact(
+          target,
+          state.playlists,
+          state.albums,
+        ).exclusiveAlbums.map((a) => a.id)
+      : [];
+    const removedIdSet = new Set(removedAlbumIds);
+    const albumPatch =
+      removedIdSet.size > 0
+        ? applyAlbumRemoval(state, removedIdSet, remainingPlaylists)
+        : null;
+
+    const nextSelected =
+      state.selectedPlaylistId === id
+        ? (remainingPlaylists[0]?.id ?? null)
+        : state.selectedPlaylistId;
+
+    const notice =
+      removedAlbumIds.length > 0
+        ? `Deleted playlist "${target.name}" and removed ${removedAlbumIds.length} unshared album${removedAlbumIds.length === 1 ? "" : "s"} from library.`
+        : `Deleted playlist "${target.name}".`;
+
+    set({
+      playlists: albumPatch ? albumPatch.playlists : remainingPlaylists,
+      ...(albumPatch
+        ? {
+            albums: albumPatch.albums,
+            rotationQueue: albumPatch.rotationQueue,
+            currentAlbumId: albumPatch.currentAlbumId,
+            isPlaying: albumPatch.isPlaying,
+            currentTrackIndex: albumPatch.currentTrackIndex,
+            totalTracks: albumPatch.totalTracks,
+            currentTimeSeconds: albumPatch.currentTimeSeconds,
+            trackDurationSeconds: albumPatch.trackDurationSeconds,
+            activeSessionEventId: albumPatch.activeSessionEventId,
+            playerError: albumPatch.playerError,
+          }
+        : {}),
+      selectedPlaylistId: nextSelected,
+      activeView:
+        state.selectedPlaylistId === id && !nextSelected
+          ? "all"
+          : state.activeView,
+      rotationPlaylistId:
+        state.rotationPlaylistId === id ? null : state.rotationPlaylistId,
+      syncNotice: notice,
     });
+
     await deletePlaylistRecord(id);
+    if (removedAlbumIds.length > 0) {
+      await deleteAlbumRecords(removedAlbumIds);
+    }
     scheduleAutoDiskSync(get, "library");
   },
 
@@ -799,7 +896,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
     await putAlbum(mergedAlbum);
     if (targetId !== albumId) {
-      await deleteAlbumRecord(albumId);
+      await deleteAlbumRecords([albumId]);
     }
     for (const pl of touchedPlaylists) await putPlaylist(pl);
     for (const ev of touchedHistory) await putPlaybackEvent(ev);
@@ -810,38 +907,64 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
   deleteAlbum: async (albumId) => {
     const state = get();
-    const touchedPlaylists: GenrePlaylist[] = [];
-    const nextPlaylists = state.playlists.map((pl) => {
-      if (!pl.albumIds.includes(albumId)) return pl;
-      const nextTiers = pl.albumTiers ? { ...pl.albumTiers } : undefined;
-      if (nextTiers) delete nextTiers[albumId];
-      const updated: GenrePlaylist = {
-        ...pl,
-        albumIds: pl.albumIds.filter((id) => id !== albumId),
-        albumTiers:
-          nextTiers && Object.keys(nextTiers).length > 0 ? nextTiers : undefined,
-        cursorAlbumId:
-          pl.cursorAlbumId === albumId ? undefined : pl.cursorAlbumId,
-        updatedAt: new Date().toISOString(),
-      };
-      touchedPlaylists.push(updated);
-      return updated;
-    });
+    const patch = applyAlbumRemoval(state, new Set([albumId]), state.playlists);
 
     set({
-      albums: state.albums.filter((a) => a.id !== albumId),
-      playlists: nextPlaylists,
-      rotationQueue: state.rotationQueue.filter((id) => id !== albumId),
-      currentAlbumId:
-        state.currentAlbumId === albumId ? null : state.currentAlbumId,
-      isPlaying: state.currentAlbumId === albumId ? false : state.isPlaying,
+      albums: patch.albums,
+      playlists: patch.playlists,
+      rotationQueue: patch.rotationQueue,
+      currentAlbumId: patch.currentAlbumId,
+      isPlaying: patch.isPlaying,
+      currentTrackIndex: patch.currentTrackIndex,
+      totalTracks: patch.totalTracks,
+      currentTimeSeconds: patch.currentTimeSeconds,
+      trackDurationSeconds: patch.trackDurationSeconds,
+      activeSessionEventId: patch.activeSessionEventId,
+      playerError: patch.playerError,
     });
 
-    await deleteAlbumRecord(albumId);
-    for (const pl of touchedPlaylists) {
+    await deleteAlbumRecords([albumId]);
+    for (const pl of patch.touchedPlaylists) {
       await putPlaylist(pl);
     }
     scheduleAutoDiskSync(get, "library");
+  },
+
+  cleanOrphanedAlbums: async () => {
+    const state = get();
+    const orphaned = getOrphanedAlbums(state.albums, state.playlists);
+    if (orphaned.length === 0) {
+      set({
+        syncNotice:
+          "Library is already clean — every album belongs to an active playlist.",
+      });
+      return 0;
+    }
+
+    const removedIds = orphaned.map((a) => a.id);
+    const patch = applyAlbumRemoval(
+      state,
+      new Set(removedIds),
+      state.playlists,
+    );
+
+    set({
+      albums: patch.albums,
+      rotationQueue: patch.rotationQueue,
+      currentAlbumId: patch.currentAlbumId,
+      isPlaying: patch.isPlaying,
+      currentTrackIndex: patch.currentTrackIndex,
+      totalTracks: patch.totalTracks,
+      currentTimeSeconds: patch.currentTimeSeconds,
+      trackDurationSeconds: patch.trackDurationSeconds,
+      activeSessionEventId: patch.activeSessionEventId,
+      playerError: patch.playerError,
+      syncNotice: `Removed ${removedIds.length} album${removedIds.length === 1 ? "" : "s"} not in any active playlist.`,
+    });
+
+    await deleteAlbumRecords(removedIds);
+    scheduleAutoDiskSync(get, "library");
+    return removedIds.length;
   },
 
   markAlbumLinkStatus: async (albumId, status, errorCode) => {

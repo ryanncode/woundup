@@ -201,3 +201,59 @@ export function collectTagFacets(
     .map(([tag, count]) => ({ tag, count }))
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
+
+export interface PlaylistDeletionImpact {
+  exclusiveAlbums: AlbumRecord[];
+  sharedAlbums: AlbumRecord[];
+}
+
+/** Collects album IDs referenced by any active playlist, optionally excluding one playlist. */
+export function getAlbumsInAnyPlaylistIds(
+  playlists: GenrePlaylist[],
+  excludePlaylistId?: string,
+): Set<string> {
+  const included = new Set<string>();
+  for (const pl of playlists) {
+    if (excludePlaylistId && pl.id === excludePlaylistId) continue;
+    for (const albumId of pl.albumIds) {
+      included.add(albumId);
+    }
+  }
+  return included;
+}
+
+/** Returns catalog albums that are not included in any active playlist. */
+export function getOrphanedAlbums(
+  albums: AlbumRecord[],
+  playlists: GenrePlaylist[],
+): AlbumRecord[] {
+  const includedIds = getAlbumsInAnyPlaylistIds(playlists);
+  return albums.filter((album) => !includedIds.has(album.id));
+}
+
+/** Partitions a playlist's albums into exclusive (would be orphaned) vs shared across other playlists. */
+export function getPlaylistDeletionImpact(
+  targetPlaylist: GenrePlaylist,
+  playlists: GenrePlaylist[],
+  albums: AlbumRecord[],
+): PlaylistDeletionImpact {
+  const otherPlaylistIds = getAlbumsInAnyPlaylistIds(playlists, targetPlaylist.id);
+  const albumMap = new Map(albums.map((album) => [album.id, album]));
+  const seen = new Set<string>();
+  const exclusiveAlbums: AlbumRecord[] = [];
+  const sharedAlbums: AlbumRecord[] = [];
+
+  for (const albumId of targetPlaylist.albumIds) {
+    if (seen.has(albumId)) continue;
+    seen.add(albumId);
+    const album = albumMap.get(albumId);
+    if (!album) continue;
+    if (otherPlaylistIds.has(albumId)) {
+      sharedAlbums.push(album);
+    } else {
+      exclusiveAlbums.push(album);
+    }
+  }
+
+  return { exclusiveAlbums, sharedAlbums };
+}

@@ -47,6 +47,8 @@ export function AlbumShell({
   const [editingPlaylist, setEditingPlaylist] = useState<GenrePlaylist | null>(
     null,
   );
+  const [playlistModalConfirmDelete, setPlaylistModalConfirmDelete] =
+    useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncInitialTab, setSyncInitialTab] = useState<SyncModalTab>("disk");
   const [markdownModalOpen, setMarkdownModalOpen] = useState(false);
@@ -108,11 +110,19 @@ export function AlbumShell({
 
   function openNewPlaylist() {
     setEditingPlaylist(null);
+    setPlaylistModalConfirmDelete(false);
     setPlaylistModalOpen(true);
   }
 
   function openEditPlaylist(pl: GenrePlaylist) {
     setEditingPlaylist(pl);
+    setPlaylistModalConfirmDelete(false);
+    setPlaylistModalOpen(true);
+  }
+
+  function openDeletePlaylist(pl: GenrePlaylist) {
+    setEditingPlaylist(pl);
+    setPlaylistModalConfirmDelete(true);
     setPlaylistModalOpen(true);
   }
 
@@ -306,6 +316,8 @@ export function AlbumShell({
                 void store.updatePlaylist(plId, { rotationMode: mode })
               }
               onEditPlaylist={openEditPlaylist}
+              onDeletePlaylist={openDeletePlaylist}
+              onCleanOrphanedAlbums={store.cleanOrphanedAlbums}
               onStartPlaylistRotation={store.startPlaylistRotation}
               onStartCustomRotation={store.startCustomRotation}
               onPlayAlbum={store.playAlbumFromContext}
@@ -423,9 +435,12 @@ export function AlbumShell({
 
       {playlistModalOpen && (
         <PlaylistModal
-          key={editingPlaylist?.id ?? "new-playlist"}
+          key={`${editingPlaylist?.id ?? "new-playlist"}-${playlistModalConfirmDelete ? "delete" : "edit"}`}
           open={playlistModalOpen}
           editingPlaylist={editingPlaylist}
+          playlists={store.playlists}
+          albums={store.albums}
+          initialConfirmDelete={playlistModalConfirmDelete}
           onClose={() => setPlaylistModalOpen(false)}
           onSave={async (payload) => {
             if (payload.id) {
@@ -494,6 +509,7 @@ export function AlbumShell({
           onUnlinkFile={store.unlinkDiskFile}
           onSyncFromDisk={store.syncFromDisk}
           onSyncToDisk={store.syncToDisk}
+          onCleanOrphanedAlbums={store.cleanOrphanedAlbums}
         />
       )}
     </div>

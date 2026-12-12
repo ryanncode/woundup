@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Trash2, X } from "lucide-react";
+import { getPlaylistDeletionImpact } from "../rotation/filter";
 import {
   normalizeTags,
+  type AlbumRecord,
   type GenrePlaylist,
   type RotationMode,
   type SeasonSlot,
@@ -18,6 +20,9 @@ import {
 interface PlaylistModalProps {
   open: boolean;
   editingPlaylist: GenrePlaylist | null;
+  playlists?: GenrePlaylist[];
+  albums?: AlbumRecord[];
+  initialConfirmDelete?: boolean;
   onClose: () => void;
   onSave: (payload: {
     id?: string;
@@ -28,12 +33,18 @@ interface PlaylistModalProps {
     timeSlot?: TimeSlot;
     season?: SeasonSlot;
   }) => Promise<void>;
-  onDelete?: (playlistId: string) => Promise<void>;
+  onDelete?: (
+    playlistId: string,
+    options?: { removeOrphanedAlbums?: boolean },
+  ) => Promise<void>;
 }
 
 export function PlaylistModal({
   open,
   editingPlaylist,
+  playlists = [],
+  albums = [],
+  initialConfirmDelete = false,
   onClose,
   onSave,
   onDelete,
@@ -54,7 +65,17 @@ export function PlaylistModal({
   const [season, setSeason] = useState<SeasonSlot | "">(
     editingPlaylist?.season ?? "",
   );
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(
+    Boolean(initialConfirmDelete),
+  );
+  const [removeOrphanedAlbums, setRemoveOrphanedAlbums] = useState(false);
+
+  const deletionImpact = useMemo(() => {
+    if (!editingPlaylist) {
+      return { exclusiveAlbums: [], sharedAlbums: [] };
+    }
+    return getPlaylistDeletionImpact(editingPlaylist, playlists, albums);
+  }, [editingPlaylist, playlists, albums]);
 
   if (!open) return null;
 
@@ -202,57 +223,124 @@ export function PlaylistModal({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-800 flex items-center justify-between gap-3">
-            {editingPlaylist && onDelete ? (
-              confirmDelete ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await onDelete(editingPlaylist.id);
-                      onClose();
-                    }}
-                    className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
-                  >
-                    Confirm Delete
-                  </button>
+          <div className="pt-3 border-t border-slate-800">
+            {editingPlaylist && onDelete && confirmDelete ? (
+              <div className="p-3.5 rounded bg-rose-950/35 border border-rose-700/60 space-y-3">
+                <div className="space-y-1">
+                  <div className="font-bold text-rose-200 uppercase">
+                    Delete playlist &ldquo;{editingPlaylist.name}&rdquo;?
+                  </div>
+                  {deletionImpact.exclusiveAlbums.length > 0 ? (
+                    <p className="text-[11px] text-slate-300">
+                      {deletionImpact.exclusiveAlbums.length} album
+                      {deletionImpact.exclusiveAlbums.length === 1 ? "" : "s"}{" "}
+                      {deletionImpact.exclusiveAlbums.length === 1 ? "is" : "are"}{" "}
+                      only in this playlist
+                      {deletionImpact.sharedAlbums.length > 0
+                        ? ` (${deletionImpact.sharedAlbums.length} shared with other playlists will remain)`
+                        : ""}
+                      .
+                    </p>
+                  ) : deletionImpact.sharedAlbums.length > 0 ? (
+                    <p className="text-[11px] text-slate-300">
+                      All {deletionImpact.sharedAlbums.length} album
+                      {deletionImpact.sharedAlbums.length === 1 ? "" : "s"} in
+                      this playlist also belong to other playlists and will stay
+                      in your library.
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-slate-400">
+                      This playlist currently has no albums.
+                    </p>
+                  )}
+                </div>
+
+                {deletionImpact.exclusiveAlbums.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label className="flex items-start gap-2 cursor-pointer text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={removeOrphanedAlbums}
+                        onChange={(e) =>
+                          setRemoveOrphanedAlbums(e.target.checked)
+                        }
+                        className="mt-0.5 accent-rose-500"
+                      />
+                      <span>
+                        Also remove {deletionImpact.exclusiveAlbums.length}{" "}
+                        album
+                        {deletionImpact.exclusiveAlbums.length === 1
+                          ? ""
+                          : "s"}{" "}
+                        from library not in any other playlists
+                      </span>
+                    </label>
+                    <p className="text-[10px] text-slate-400 pl-5 truncate">
+                      {deletionImpact.exclusiveAlbums
+                        .slice(0, 3)
+                        .map((a) => `${a.artist} — ${a.title}`)
+                        .join(" · ")}
+                      {deletionImpact.exclusiveAlbums.length > 3
+                        ? ` · +${deletionImpact.exclusiveAlbums.length - 3} more`
+                        : ""}
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(false)}
-                    className="px-2 py-1.5 text-slate-400 hover:text-white"
+                    className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+                  >
+                    Keep Playlist
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onDelete(editingPlaylist.id, {
+                        removeOrphanedAlbums,
+                      });
+                      onClose();
+                    }}
+                    className="px-3.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
+                  >
+                    Confirm Delete
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                {editingPlaylist && onDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1.5 text-rose-400 hover:text-rose-300"
+                  >
+                    <Trash2 size={13} />
+                    Delete Playlist
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
                   >
                     Cancel
                   </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
+                  >
+                    {editingPlaylist ? "Save Playlist" : "Create Playlist"}
+                  </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1.5 text-rose-400 hover:text-rose-300"
-                >
-                  <Trash2 size={13} />
-                  Delete Playlist
-                </button>
-              )
-            ) : (
-              <span />
+              </div>
             )}
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-5 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
-              >
-                {editingPlaylist ? "Save Playlist" : "Create Playlist"}
-              </button>
-            </div>
           </div>
         </form>
       </div>

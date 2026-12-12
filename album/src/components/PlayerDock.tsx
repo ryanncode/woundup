@@ -254,6 +254,25 @@ export function PlayerDock({
     };
   }, []);
 
+  // Reset player instance refs when playback is cleared (e.g. current album deleted)
+  useEffect(() => {
+    if (currentAlbum) return;
+    if (endTimerRef.current) {
+      clearTimeout(endTimerRef.current);
+      endTimerRef.current = null;
+    }
+    if (playerRef.current) {
+      try {
+        playerRef.current.destroy();
+      } catch {
+        // ignore
+      }
+      playerRef.current = null;
+    }
+    readyRef.current = false;
+    loadedAlbumIdRef.current = null;
+  }, [currentAlbum]);
+
   // Load new album into existing player when currentAlbumId changes
   useEffect(() => {
     if (!currentAlbum || !isOnline) return;

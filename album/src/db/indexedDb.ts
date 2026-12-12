@@ -129,8 +129,18 @@ export async function putAlbum(album: AlbumRecord): Promise<void> {
 }
 
 export async function deleteAlbumRecord(albumId: string): Promise<void> {
+  await deleteAlbumRecords([albumId]);
+}
+
+export async function deleteAlbumRecords(albumIds: string[]): Promise<void> {
+  if (albumIds.length === 0) return;
   const db = await getDb();
-  await db.delete("albums", albumId);
+  const tx = db.transaction("albums", "readwrite");
+  const store = tx.objectStore("albums");
+  for (const albumId of albumIds) {
+    await store.delete(albumId);
+  }
+  await tx.done;
 }
 
 export async function putPlaylist(playlist: GenrePlaylist): Promise<void> {

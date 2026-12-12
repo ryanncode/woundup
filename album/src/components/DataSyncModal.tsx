@@ -12,11 +12,13 @@ import {
   FolderSync,
   RefreshCw,
   Settings,
+  Trash2,
   Unlink,
   Upload,
   X,
 } from "lucide-react";
 import type { SyncMetadata } from "../db/indexedDb";
+import { getOrphanedAlbums } from "../rotation/filter";
 import {
   buildLibraryDocument,
   parseLibraryText,
@@ -63,6 +65,7 @@ interface DataSyncModalProps {
   onUnlinkFile: () => Promise<void>;
   onSyncFromDisk: (mode: "merge" | "replace") => Promise<MergeSummary | null>;
   onSyncToDisk: () => Promise<void>;
+  onCleanOrphanedAlbums: () => Promise<number>;
 }
 
 export function DataSyncModal({
@@ -87,6 +90,7 @@ export function DataSyncModal({
   onUnlinkFile,
   onSyncFromDisk,
   onSyncToDisk,
+  onCleanOrphanedAlbums,
 }: DataSyncModalProps) {
   const [tab, setTab] = useState<SyncModalTab>(initialTab);
   const [importText, setImportText] = useState("");
@@ -99,6 +103,8 @@ export function DataSyncModal({
   const [dustyDraft, setDustyDraft] = useState(
     String(settings.dustyThresholdDays),
   );
+  const [confirmClean, setConfirmClean] = useState(false);
+  const orphanedAlbums = getOrphanedAlbums(albums, playlists);
 
   if (!open) return null;
 
@@ -186,6 +192,7 @@ export function DataSyncModal({
         setTab(id);
         setErrorMsg(null);
         setStatusMsg(null);
+        setConfirmClean(false);
       }}
       className={`px-3 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
         tab === id
@@ -556,60 +563,115 @@ export function DataSyncModal({
           )}
 
           {tab === "settings" && (
-            <form onSubmit={handleSaveSettings} className="space-y-4">
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                  Dusty Rotation Threshold (Days Untouched)
+            <div className="space-y-6">
+              <form onSubmit={handleSaveSettings} className="space-y-4">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                    Dusty Rotation Threshold (Days Untouched)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={dustyDraft}
+                    onChange={(e) => setDustyDraft(e.target.value)}
+                    className="w-32 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.autoAdvanceOnAlbumEnd}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        autoAdvanceOnAlbumEnd: e.target.checked,
+                      })
+                    }
+                    className="accent-teal-500"
+                  />
+                  <span>
+                    Auto-advance to next album in rotation when an album finishes
+                  </span>
                 </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={3650}
-                  value={dustyDraft}
-                  onChange={(e) => setDustyDraft(e.target.value)}
-                  className="w-32 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
-                />
+
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.autoSkipErrorAlbums}
+                    onChange={(e) =>
+                      onUpdateSettings({ autoSkipErrorAlbums: e.target.checked })
+                    }
+                    className="accent-teal-500"
+                  />
+                  <span>
+                    Auto-skip albums when YouTube reports an unavailable/disabled
+                    embed
+                  </span>
+                </label>
+
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
+                >
+                  <Settings size={13} />
+                  Save Settings
+                </button>
+              </form>
+
+              <div className="pt-4 border-t border-slate-800 space-y-2.5">
+                <div className="font-bold text-slate-100 uppercase">
+                  Library Maintenance
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  {orphanedAlbums.length > 0
+                    ? `${orphanedAlbums.length} album${orphanedAlbums.length === 1 ? "" : "s"} in your catalog ${orphanedAlbums.length === 1 ? "is" : "are"} not included in any active playlist.`
+                    : "All albums in your library belong to at least one active playlist."}
+                </p>
+                {confirmClean && orphanedAlbums.length > 0 ? (
+                  <div className="p-3 rounded bg-rose-950/35 border border-rose-700/60 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-rose-200 font-bold">
+                      Remove {orphanedAlbums.length} unplaylisted album
+                      {orphanedAlbums.length === 1 ? "" : "s"}?
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runAction(async () => {
+                            const removed = await onCleanOrphanedAlbums();
+                            setConfirmClean(false);
+                            setStatusMsg(
+                              `Removed ${removed} unplaylisted album${removed === 1 ? "" : "s"} from library.`,
+                            );
+                          })
+                        }
+                        className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
+                      >
+                        Confirm Remove ({orphanedAlbums.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClean(false)}
+                        className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={orphanedAlbums.length === 0}
+                    onClick={() => setConfirmClean(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-slate-950 hover:bg-rose-950/60 border border-rose-700/60 hover:border-rose-500 text-rose-300 font-bold uppercase disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 size={13} />
+                    Clean Library ({orphanedAlbums.length})
+                  </button>
+                )}
               </div>
-
-              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.autoAdvanceOnAlbumEnd}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      autoAdvanceOnAlbumEnd: e.target.checked,
-                    })
-                  }
-                  className="accent-teal-500"
-                />
-                <span>
-                  Auto-advance to next album in rotation when an album finishes
-                </span>
-              </label>
-
-              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.autoSkipErrorAlbums}
-                  onChange={(e) =>
-                    onUpdateSettings({ autoSkipErrorAlbums: e.target.checked })
-                  }
-                  className="accent-teal-500"
-                />
-                <span>
-                  Auto-skip albums when YouTube reports an unavailable/disabled
-                  embed
-                </span>
-              </label>
-
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
-              >
-                <Settings size={13} />
-                Save Settings
-              </button>
-            </form>
+            </div>
           )}
         </div>
       </div>
