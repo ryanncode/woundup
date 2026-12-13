@@ -3,7 +3,7 @@ import type { Metadata, Viewport } from "next";
 export const metadata: Metadata = {
   title: "Wound Up — Album Rotation",
   description:
-    "Local-first YouTube album genre/vibes playlist and rotation PWA.",
+    "Local-first YouTube album playlists and rotation player PWA.",
   manifest: "/album/manifest.webmanifest",
   appleWebApp: {
     capable: true,

@@ -249,7 +249,7 @@ export function PlaylistView({
           </h2>
           <p className="text-xs text-slate-400 mt-2 leading-relaxed">
             Import your existing <code>.playlist.md</code> notes directly,
-            create genre/vibe playlists, or paste YouTube Music{" "}
+            create playlists, or paste YouTube Music{" "}
             <code className="text-teal-400">OLAK5uy_</code> album links.
             Everything stays local in IndexedDB with optional YAML/JSON disk
             sync.
@@ -364,7 +364,7 @@ export function PlaylistView({
                   onClick={() => onEditPlaylist(playlist)}
                   className="text-[11px] text-slate-500 hover:text-teal-400 underline underline-offset-4"
                 >
-                  + Add genre/vibe description
+                  + Add description
                 </button>
               )}
 
@@ -476,7 +476,7 @@ export function PlaylistView({
                   onClick={() => onReorderPlaylist(playlist.id, "dusty")}
                   className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
                 >
-                  Dusty
+                  Unplayed
                 </button>
                 <button
                   type="button"
@@ -593,13 +593,13 @@ export function PlaylistView({
                   <Clock size={22} className="text-amber-400" />
                 )}
                 {activeView === "dusty"
-                  ? "Dusty Rotation"
-                  : "All Albums & Tag Matrix"}
+                  ? "Rediscover"
+                  : "All Albums"}
               </h1>
               <p className="text-xs text-slate-400 mt-1">
                 {activeView === "dusty"
                   ? `Albums unplayed or untouched for ${dustyThresholdDays}+ days (${displayedAlbums.length} shown).`
-                  : `Browse ${displayedAlbums.length} of ${albums.length} cataloged albums with boolean tag filters.`}
+                  : `Browse ${displayedAlbums.length} of ${albums.length} cataloged albums with tag filters.`}
               </p>
             </div>
 

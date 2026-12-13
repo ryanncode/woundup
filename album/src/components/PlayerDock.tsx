@@ -4,10 +4,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCheck,
-  ChevronDown,
-  ChevronUp,
+  Disc3,
   ExternalLink,
   ListOrdered,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   SkipBack,
@@ -33,6 +34,8 @@ import { formatDuration } from "./shared";
 interface PlayerDockProps {
   currentAlbum: AlbumRecord | null;
   activePlaylist: GenrePlaylist | null;
+  selectedPlaylist?: GenrePlaylist | null;
+  hasPlayableInContext?: boolean;
   rotationQueue: string[];
   albums: AlbumRecord[];
   isPlaying: boolean;
@@ -60,6 +63,7 @@ interface PlayerDockProps {
     markCompleted?: boolean,
   ) => Promise<void>;
   onSelectQueueAlbum: (albumId: string) => void;
+  onQuickStartContext?: () => void;
 }
 
 function loadAlbumSource(
@@ -93,6 +97,8 @@ function loadAlbumSource(
 export function PlayerDock({
   currentAlbum,
   activePlaylist,
+  selectedPlaylist,
+  hasPlayableInContext = false,
   rotationQueue,
   albums,
   isPlaying,
@@ -111,6 +117,7 @@ export function PlayerDock({
   onAlbumVerified,
   onStepRotation,
   onSelectQueueAlbum,
+  onQuickStartContext,
 }: PlayerDockProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
@@ -339,7 +346,44 @@ export function PlayerDock({
   }, [isPlaying, currentAlbum]);
 
   if (!currentAlbum) {
-    return null;
+    if (!hasPlayableInContext) return null;
+    return (
+      <section
+        aria-label="Playback Player"
+        className="bg-slate-900/90 border-b border-slate-800 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 font-mono"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded bg-slate-950 border border-slate-800 flex items-center justify-center text-teal-400 shrink-0">
+            <Disc3 size={18} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
+              Player Ready
+            </div>
+            <div className="text-xs text-slate-300 truncate">
+              {selectedPlaylist
+                ? `Start "${selectedPlaylist.name}" or pick an album below.`
+                : "Select any playable album below to begin."}
+            </div>
+          </div>
+        </div>
+
+        {onQuickStartContext && (
+          <button
+            type="button"
+            onClick={onQuickStartContext}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-white text-xs font-bold uppercase tracking-wider shrink-0"
+          >
+            <Play size={13} fill="currentColor" />
+            {selectedPlaylist
+              ? selectedPlaylist.cursorAlbumId
+                ? "Resume Rotation"
+                : "Start Rotation"
+              : "Play Rotation"}
+          </button>
+        )}
+      </section>
+    );
   }
 
   function handleTogglePlay() {
@@ -373,11 +417,231 @@ export function PlayerDock({
   const queuePosition = rotationQueue.indexOf(currentAlbum.id);
   const safeSourceUrl = sanitizeHttpUrl(currentAlbum.sourceUrl);
 
+  const controlsBar = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onStepRotation("prev", false)}
+          disabled={rotationQueue.length <= 1}
+          title="Previous album in rotation"
+          className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
+        >
+          <SkipBack size={14} />
+        </button>
+
+        <button
+          type="button"
+          onClick={handlePrevTrack}
+          title="Previous track"
+          className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300"
+        >
+          <StepBack size={14} />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleTogglePlay}
+          title={isPlaying ? "Pause" : "Play"}
+          className="px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-white font-bold flex items-center gap-1.5 text-xs"
+        >
+          {isPlaying ? (
+            <Pause size={15} fill="currentColor" />
+          ) : (
+            <Play size={15} fill="currentColor" />
+          )}
+          <span>{isPlaying ? "Pause" : "Play"}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleNextTrack}
+          disabled={!currentAlbum.youtubePlaylistId}
+          title="Next track"
+          className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
+        >
+          <StepForward size={14} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onStepRotation("next", false)}
+          disabled={rotationQueue.length <= 1}
+          title="Next album in rotation"
+          className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
+        >
+          <SkipForward size={14} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onStepRotation("next", true)}
+          title="Mark album played & advance rotation"
+          className="inline-flex items-center gap-1 px-2.5 py-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-teal-300"
+        >
+          <CheckCheck size={13} />
+          <span className="hidden sm:inline">Played &amp; Next</span>
+        </button>
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setQueueOpen((v) => !v)}
+          title="Toggle rotation queue"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded border text-[11px] font-bold uppercase ${
+            queueOpen
+              ? "bg-teal-950 border-teal-500 text-teal-300"
+              : "bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          <ListOrdered size={13} />
+          <span>Queue ({rotationQueue.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setExpandedVideo((v) => !v)}
+          title={expandedVideo ? "Standard player size" : "Expand theater player"}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded border text-[11px] font-bold uppercase ${
+            expandedVideo
+              ? "bg-teal-950 border-teal-500 text-teal-300"
+              : "bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white"
+          }`}
+        >
+          {expandedVideo ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          <span className="hidden sm:inline">
+            {expandedVideo ? "Compact" : "Theater"}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="sticky bottom-0 z-30 bg-slate-900/95 backdrop-blur border-t-2 border-slate-700 font-mono shadow-2xl">
-      {/* Expandable Rotation Queue */}
+    <section
+      aria-label="Playback Player"
+      className="bg-slate-900/95 border-b-2 border-slate-700/90 font-mono shadow-xl"
+    >
+      {/* Error / Offline Banner */}
+      {(playerError || !isOnline) && (
+        <div className="px-4 sm:px-6 py-2 bg-rose-950/80 border-b border-rose-800 flex items-center justify-between gap-2 text-[11px] text-rose-200">
+          <span className="flex items-center gap-1.5 truncate">
+            <AlertTriangle size={13} className="shrink-0" />
+            {!isOnline
+              ? "Offline — YouTube streaming requires network connection."
+              : playerError}
+          </span>
+          {safeSourceUrl && (
+            <a
+              href={safeSourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 underline shrink-0 text-white"
+            >
+              Open YouTube <ExternalLink size={11} />
+            </a>
+          )}
+        </div>
+      )}
+
+      {/* Prominent Top Playback Hero */}
+      <div className="px-4 sm:px-6 py-4">
+        <div
+          className={
+            expandedVideo
+              ? "max-w-4xl mx-auto space-y-4"
+              : "flex flex-col lg:flex-row lg:items-stretch gap-4 sm:gap-5"
+          }
+        >
+          {/* Generous 16:9 YouTube Player (tall enough so native volume & settings clear center pause button) */}
+          <div
+            className={
+              expandedVideo
+                ? "w-full aspect-video bg-black border-2 border-slate-700 rounded overflow-hidden shadow-2xl"
+                : "w-full max-w-2xl lg:max-w-none lg:w-[460px] xl:w-[540px] aspect-video shrink-0 bg-black border-2 border-slate-700 rounded overflow-hidden shadow-lg"
+            }
+          >
+            <div ref={hostRef} className="w-full h-full" />
+          </div>
+
+          {/* Metadata & Transport Controls */}
+          <div className="min-w-0 flex-1 flex flex-col justify-between gap-4">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                      isPlaying
+                        ? "bg-teal-950 border-teal-500/70 text-teal-300"
+                        : "bg-slate-950 border-slate-700 text-slate-400"
+                    }`}
+                  >
+                    {isPlaying ? "Playing" : "Paused"}
+                  </span>
+                  {activePlaylist && (
+                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[10px] text-teal-400 truncate max-w-56">
+                      {activePlaylist.name}
+                    </span>
+                  )}
+                </div>
+
+                {safeSourceUrl && (
+                  <a
+                    href={safeSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-teal-300 shrink-0"
+                  >
+                    Open on YouTube <ExternalLink size={11} />
+                  </a>
+                )}
+              </div>
+
+              <div>
+                <h2 className="font-black text-lg sm:text-xl text-white leading-snug break-words">
+                  {currentAlbum.title}
+                </h2>
+                <div className="text-sm text-slate-300 mt-0.5">
+                  {currentAlbum.artist}
+                  {currentAlbum.year ? ` · ${currentAlbum.year}` : ""}
+                </div>
+              </div>
+
+              {currentAlbum.notes && (
+                <p className="text-xs text-slate-400 leading-relaxed line-clamp-2">
+                  {currentAlbum.notes}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400 pt-1">
+                <span>
+                  Track{" "}
+                  <strong className="text-slate-200">
+                    {currentTrackIndex + 1}
+                  </strong>
+                  {totalTracks > 0 ? ` / ${totalTracks}` : ""}
+                </span>
+                <span>
+                  {formatDuration(currentTimeSeconds)} /{" "}
+                  {formatDuration(trackDurationSeconds)}
+                </span>
+                {rotationQueue.length > 0 && queuePosition >= 0 && (
+                  <span className="text-teal-400">
+                    Album {queuePosition + 1} of {rotationQueue.length}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {controlsBar}
+          </div>
+        </div>
+      </div>
+
+      {/* Expandable Rotation Queue (opens directly below player, above playlist) */}
       {queueOpen && (
-        <div className="border-b border-slate-800 bg-slate-950/95 max-h-56 overflow-y-auto px-4 py-3">
+        <div className="border-t border-slate-800 bg-slate-950/95 max-h-56 overflow-y-auto px-4 sm:px-6 py-3">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-teal-400">
               Rotation Queue ({rotationQueue.length} albums)
@@ -419,170 +683,6 @@ export function PlayerDock({
           </div>
         </div>
       )}
-
-      {/* Error / Offline Banner */}
-      {(playerError || !isOnline) && (
-        <div className="px-4 py-1.5 bg-rose-950/80 border-b border-rose-800 flex items-center justify-between gap-2 text-[11px] text-rose-200">
-          <span className="flex items-center gap-1.5 truncate">
-            <AlertTriangle size={13} className="shrink-0" />
-            {!isOnline
-              ? "Offline — YouTube streaming requires network connection."
-              : playerError}
-          </span>
-          {safeSourceUrl && (
-            <a
-              href={safeSourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 underline shrink-0 text-white"
-            >
-              Open YouTube <ExternalLink size={11} />
-            </a>
-          )}
-        </div>
-      )}
-
-      {/* Main Dock Bar */}
-      <div className="px-4 py-2.5 flex flex-col md:flex-row md:items-center gap-3">
-        {/* Visible YouTube Iframe Container (compliant size >= 200px when expanded or compact viewport) */}
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <div
-            className={`shrink-0 bg-black border border-slate-700 rounded overflow-hidden transition-all ${
-              expandedVideo
-                ? "w-72 h-40 sm:w-80 sm:h-44"
-                : "w-36 h-20 sm:w-44 sm:h-24"
-            }`}
-          >
-            <div ref={hostRef} className="w-full h-full" />
-          </div>
-
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm text-white truncate">
-                {currentAlbum.title}
-              </span>
-              {activePlaylist && (
-                <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-[10px] text-teal-400 truncate max-w-44">
-                  {activePlaylist.name}
-                </span>
-              )}
-            </div>
-            <div className="text-xs text-slate-400 truncate">
-              {currentAlbum.artist}
-              {currentAlbum.year ? ` · ${currentAlbum.year}` : ""}
-            </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-              <span>
-                Track {currentTrackIndex + 1}
-                {totalTracks > 0 ? ` / ${totalTracks}` : ""}
-              </span>
-              <span>
-                {formatDuration(currentTimeSeconds)} /{" "}
-                {formatDuration(trackDurationSeconds)}
-              </span>
-              {rotationQueue.length > 0 && queuePosition >= 0 && (
-                <span className="text-teal-400">
-                  Album {queuePosition + 1} of {rotationQueue.length}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Transport & Rotation Controls */}
-        <div className="flex flex-wrap items-center justify-between md:justify-end gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => onStepRotation("prev", false)}
-            disabled={rotationQueue.length <= 1}
-            title="Previous album in rotation"
-            className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
-          >
-            <SkipBack size={14} />
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePrevTrack}
-            title="Previous track"
-            className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300"
-          >
-            <StepBack size={14} />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleTogglePlay}
-            title={isPlaying ? "Pause" : "Play"}
-            className="px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-white font-bold flex items-center gap-1.5 text-xs"
-          >
-            {isPlaying ? (
-              <Pause size={15} fill="currentColor" />
-            ) : (
-              <Play size={15} fill="currentColor" />
-            )}
-            <span className="hidden sm:inline">
-              {isPlaying ? "Pause" : "Play"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleNextTrack}
-            disabled={!currentAlbum.youtubePlaylistId}
-            title="Next track"
-            className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
-          >
-            <StepForward size={14} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onStepRotation("next", false)}
-            disabled={rotationQueue.length <= 1}
-            title="Next album in rotation"
-            className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
-          >
-            <SkipForward size={14} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onStepRotation("next", true)}
-            title="Mark album played & advance rotation"
-            className="inline-flex items-center gap-1 px-2.5 py-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-teal-300"
-          >
-            <CheckCheck size={13} />
-            <span className="hidden lg:inline">Played &amp; Next</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setQueueOpen((v) => !v)}
-            title="Toggle rotation queue"
-            className={`p-2 rounded border ${
-              queueOpen
-                ? "bg-teal-950 border-teal-500 text-teal-300"
-                : "bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            <ListOrdered size={14} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setExpandedVideo((v) => !v)}
-            title={expandedVideo ? "Compact video" : "Expand video"}
-            className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-400 hover:text-white"
-          >
-            {expandedVideo ? (
-              <ChevronDown size={14} />
-            ) : (
-              <ChevronUp size={14} />
-            )}
-          </button>
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }

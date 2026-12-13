@@ -80,7 +80,7 @@ export function TagFilterBar({
           }`}
         >
           <SlidersHorizontal size={13} />
-          Tag Matrix ({facets.length})
+          Filter Tags ({facets.length})
         </button>
 
         {hasActiveTags && (
@@ -90,7 +90,7 @@ export function TagFilterBar({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold uppercase tracking-wider bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300"
           >
             <BookmarkPlus size={13} />
-            Save Autoplaylist
+            Save Filter
           </button>
         )}
 
@@ -115,7 +115,7 @@ export function TagFilterBar({
             type="text"
             value={queryName}
             onChange={(e) => setQueryName(e.target.value)}
-            placeholder="Autoplaylist name (e.g. Dub Night No Vocal)"
+            placeholder="Saved filter name (e.g. Dub Night No Vocal)"
             className="flex-1 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-1.5 text-xs text-white focus:outline-none"
             autoFocus
           />

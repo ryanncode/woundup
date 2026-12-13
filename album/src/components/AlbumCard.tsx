@@ -279,8 +279,11 @@ export function AlbumCard({
                   </span>
                 ) : (
                   stats?.isDusty && (
-                    <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 text-[9px] text-amber-300 uppercase">
-                      Dusty
+                    <span
+                      title="Unplayed or untouched recently"
+                      className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 text-[9px] text-amber-300 uppercase"
+                    >
+                      Idle
                     </span>
                   )
                 )}
@@ -479,8 +482,11 @@ export function AlbumCard({
             </span>
           ) : (
             stats?.isDusty && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-[9px] font-bold text-amber-300 uppercase">
-                Dusty
+              <span
+                title="Unplayed or untouched recently"
+                className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-[9px] font-bold text-amber-300 uppercase"
+              >
+                Idle
               </span>
             )
           )}

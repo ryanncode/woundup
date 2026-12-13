@@ -97,6 +97,8 @@ export interface AlbumSettings {
   autoAdvanceOnAlbumEnd: boolean;
   autoSkipErrorAlbums: boolean;
   viewMode: ViewMode;
+  sidebarCollapsed: boolean;
+  sidebarWidth: number;
 }
 
 export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
@@ -105,6 +107,8 @@ export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
   autoAdvanceOnAlbumEnd: true,
   autoSkipErrorAlbums: false,
   viewMode: "grid",
+  sidebarCollapsed: false,
+  sidebarWidth: 288,
 };
 
 export interface LibraryDocument {

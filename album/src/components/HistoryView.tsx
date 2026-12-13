@@ -61,7 +61,7 @@ export function HistoryView({
             Playback History
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Local-only listening sessions used for Dusty Rotation &amp; resume
+            Local-only listening sessions used for Rediscover &amp; resume
             timestamps.
           </p>
         </div>

@@ -567,7 +567,7 @@ export function DataSyncModal({
               <form onSubmit={handleSaveSettings} className="space-y-4">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Dusty Rotation Threshold (Days Untouched)
+                    Rediscover Threshold (Days Untouched)
                   </label>
                   <input
                     type="number"

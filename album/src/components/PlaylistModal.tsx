@@ -99,7 +99,7 @@ export function PlaylistModal({
       <div className="w-full max-w-lg bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
-            {editingPlaylist ? "Edit Vibe Playlist" : "New Genre / Vibe Playlist"}
+            {editingPlaylist ? "Edit Playlist" : "New Playlist"}
           </h2>
           <button
             type="button"
@@ -131,7 +131,7 @@ export function PlaylistModal({
 
           <div>
             <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-              Genre / Vibe Description
+              Description &amp; Vibe Notes
             </label>
             <textarea
               rows={4}

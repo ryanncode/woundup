@@ -6,6 +6,8 @@ import {
   Download,
   FileText,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   Upload,
   X,
@@ -15,7 +17,7 @@ import {
   computeAlbumPlaybackStats,
 } from "../rotation/filter";
 import { useAlbumStore } from "../store/useAlbumStore";
-import type { AlbumRecord, GenrePlaylist } from "../types/schema";
+import { isAlbumPlayable, type AlbumRecord, type GenrePlaylist } from "../types/schema";
 import { DataSyncModal, type SyncModalTab } from "./DataSyncModal";
 import { HistoryView } from "./HistoryView";
 import { MarkdownImportModal } from "./MarkdownImportModal";
@@ -155,7 +157,17 @@ export function AlbumShell({
         diskModifiedExternally={store.diskModifiedExternally}
         isOnline={store.isOnline}
         mobileOpen={mobileSidebarOpen}
+        collapsed={store.settings.sidebarCollapsed}
+        width={store.settings.sidebarWidth}
         onCloseMobile={() => setMobileSidebarOpen(false)}
+        onToggleCollapse={() =>
+          void store.updateSettings({
+            sidebarCollapsed: !store.settings.sidebarCollapsed,
+          })
+        }
+        onResizeWidth={(sidebarWidth) =>
+          void store.updateSettings({ sidebarWidth })
+        }
         onSelectView={store.setActiveView}
         onQuickPlayPlaylist={(plId) => store.startPlaylistRotation(plId)}
         onApplySavedQuery={store.applySavedTagQuery}
@@ -179,11 +191,36 @@ export function AlbumShell({
               <Menu size={16} />
             </button>
 
+            <button
+              type="button"
+              onClick={() =>
+                void store.updateSettings({
+                  sidebarCollapsed: !store.settings.sidebarCollapsed,
+                })
+              }
+              className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 hover:text-white"
+              title={
+                store.settings.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"
+              }
+              aria-label={
+                store.settings.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"
+              }
+            >
+              {store.settings.sidebarCollapsed ? (
+                <PanelLeftOpen size={15} />
+              ) : (
+                <PanelLeftClose size={15} />
+              )}
+              {store.settings.sidebarCollapsed && (
+                <span className="uppercase font-bold">Sidebar</span>
+              )}
+            </button>
+
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400 truncate">
               {store.activeView === "playlist" && selectedPlaylist
                 ? selectedPlaylist.name
                 : store.activeView === "dusty"
-                  ? "Dusty Rotation"
+                  ? "Rediscover"
                   : store.activeView === "history"
                     ? "Playback History"
                     : "All Albums"}
@@ -287,7 +324,55 @@ export function AlbumShell({
           </div>
         )}
 
-        {/* Main Workspace */}
+        {/* Top Prominent Playback Hero */}
+        <PlayerDock
+          currentAlbum={currentAlbum}
+          activePlaylist={activeRotationPlaylist}
+          selectedPlaylist={
+            store.activeView === "playlist" ? selectedPlaylist : null
+          }
+          hasPlayableInContext={
+            store.activeView === "playlist" && selectedPlaylist
+              ? selectedPlaylist.albumIds.some((id) => {
+                  const alb = store.albums.find((a) => a.id === id);
+                  return alb ? isAlbumPlayable(alb) : false;
+                })
+              : store.albums.some(isAlbumPlayable)
+          }
+          rotationQueue={store.rotationQueue}
+          albums={store.albums}
+          isPlaying={store.isPlaying}
+          currentTrackIndex={store.currentTrackIndex}
+          totalTracks={store.totalTracks}
+          currentTimeSeconds={store.currentTimeSeconds}
+          trackDurationSeconds={store.trackDurationSeconds}
+          resumeTrackIndex={currentResumeStats?.resumeTrackIndex}
+          resumeTimeSeconds={currentResumeStats?.resumeTimeSeconds}
+          playerError={store.playerError}
+          isOnline={store.isOnline}
+          onPlayStateChange={store.setPlayingState}
+          onPlaybackTick={store.recordPlaybackTick}
+          onAlbumEnded={store.handleAlbumEnded}
+          onPlayerError={store.setPlayerError}
+          onAlbumVerified={(id) => store.markAlbumLinkStatus(id, "ok")}
+          onStepRotation={store.stepRotation}
+          onSelectQueueAlbum={(id) =>
+            store.playAlbumFromContext(id, store.rotationPlaylistId)
+          }
+          onQuickStartContext={() => {
+            if (store.activeView === "playlist" && selectedPlaylist) {
+              store.startPlaylistRotation(selectedPlaylist.id);
+            } else {
+              store.startCustomRotation(
+                store.albums.map((a) => a.id),
+                undefined,
+                store.activeView === "dusty" ? "dusty-first" : "shuffle",
+              );
+            }
+          }}
+        />
+
+        {/* Main Workspace (Playlists / Albums / History underneath player) */}
         <div className="flex-1 p-4 sm:p-6">
           {store.activeView === "history" ? (
             <HistoryView
@@ -353,32 +438,6 @@ export function AlbumShell({
             />
           )}
         </div>
-
-        {/* Bottom Player Dock */}
-        <PlayerDock
-          currentAlbum={currentAlbum}
-          activePlaylist={activeRotationPlaylist}
-          rotationQueue={store.rotationQueue}
-          albums={store.albums}
-          isPlaying={store.isPlaying}
-          currentTrackIndex={store.currentTrackIndex}
-          totalTracks={store.totalTracks}
-          currentTimeSeconds={store.currentTimeSeconds}
-          trackDurationSeconds={store.trackDurationSeconds}
-          resumeTrackIndex={currentResumeStats?.resumeTrackIndex}
-          resumeTimeSeconds={currentResumeStats?.resumeTimeSeconds}
-          playerError={store.playerError}
-          isOnline={store.isOnline}
-          onPlayStateChange={store.setPlayingState}
-          onPlaybackTick={store.recordPlaybackTick}
-          onAlbumEnded={store.handleAlbumEnded}
-          onPlayerError={store.setPlayerError}
-          onAlbumVerified={(id) => store.markAlbumLinkStatus(id, "ok")}
-          onStepRotation={store.stepRotation}
-          onSelectQueueAlbum={(id) =>
-            store.playAlbumFromContext(id, store.rotationPlaylistId)
-          }
-        />
       </div>
 
       {/* Modals */}

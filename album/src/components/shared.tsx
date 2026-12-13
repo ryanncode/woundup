@@ -26,9 +26,9 @@ export const ROTATION_MODE_META: Record<
     hint: "Shuffles all included albums in a non-repeating rotation.",
   },
   "dusty-first": {
-    short: "DUSTY",
-    label: "Dusty First",
-    hint: "Prioritizes unplayed and longest-untouched albums first.",
+    short: "IDLE",
+    label: "Longest Unplayed",
+    hint: "Prioritizes albums you haven't played yet or haven't spun recently.",
   },
   "least-played": {
     short: "LEAST",

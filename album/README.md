@@ -1,6 +1,6 @@
 # Wound Up — Album Rotation (`woundup.org/album`)
 
-Local-first Progressive Web App for curating YouTube album genre/vibe playlists, explicit album ordering, boolean tag exploration, Dusty Rotation discovery, and local playback history.
+Local-first Progressive Web App for curating YouTube album playlists, explicit album ordering, tag exploration, Rediscover surfacing, and local playback history.
 
 ## Folder Structure
 
@@ -8,7 +8,7 @@ Local-first Progressive Web App for curating YouTube album genre/vibe playlists,
 - `src/db/indexedDb.ts`: Client-side IndexedDB persistence (`woundup-album-db`).
 - `src/sync/`: JSON/YAML serialization preserving unknown keys, File System Access API disk linking, and "Copy AI Context" prompt export.
 - `src/youtube/`: YouTube/YT Music URL parser (`OLAK5uy_`, `PL`, `v=`, `youtu.be`), keyless oEmbed metadata helper, and YouTube IFrame Player API loader.
-- `src/rotation/`: Boolean tag filter engine (`AND`/`OR`/`NOT`), playback stats / Dusty Rotation calculation, and playlist queue scheduler (`sequential`, `shuffle`, `dusty-first`, `least-played`).
+- `src/rotation/`: Tag filter engine (`AND`/`OR`/`NOT`), playback stats / Rediscover calculation, and playlist queue scheduler (`sequential`, `shuffle`, `dusty-first`, `least-played`).
 - `src/store/useAlbumStore.ts`: Zustand store orchestrating local state, rotation, playback history, and disk sync.
 - `src/components/`: Dark slate/teal PWA UI shell mounted inside the shared site frame at `web/src/app/album/`.
 
