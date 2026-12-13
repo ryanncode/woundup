@@ -188,6 +188,71 @@ const PLAYLIST_KNOWN_KEYS = new Set([
   "updatedAt",
 ]);
 
+const YOUTUBE_PLAYLIST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+const TRUSTED_COVER_HOSTS = new Set([
+  "img.youtube.com",
+  "lh3.googleusercontent.com",
+  "yt3.googleusercontent.com",
+  "yt3.ggpht.com",
+]);
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function isValidYouTubePlaylistId(raw?: string | null): boolean {
+  if (!raw) return false;
+  return YOUTUBE_PLAYLIST_ID_RE.test(raw.trim());
+}
+
+export function isValidYouTubeVideoId(raw?: string | null): boolean {
+  if (!raw) return false;
+  return YOUTUBE_VIDEO_ID_RE.test(raw.trim());
+}
+
+/** Allows only http: or https: URLs without control chars (blocks javascript:, data:, file:, etc.). */
+export function sanitizeHttpUrl(rawUrl?: string | null): string | undefined {
+  if (!rawUrl) return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || hasControlChars(trimmed)) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      return undefined;
+    }
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Allows only HTTPS thumbnail URLs on YouTube / Google artwork CDNs (blocks SSRF & tracking beacons). */
+export function sanitizeCoverUrl(rawUrl?: string | null): string | undefined {
+  if (!rawUrl) return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || hasControlChars(trimmed)) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:" || url.username || url.password) {
+      return undefined;
+    }
+    const host = url.hostname.toLowerCase();
+    const isYtImg = /^i\d*\.ytimg\.com$/.test(host);
+    if (!isYtImg && !TRUSTED_COVER_HOSTS.has(host)) {
+      return undefined;
+    }
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
 export function normalizeTag(raw: string): string {
   return raw
     .trim()
@@ -311,8 +376,14 @@ export function normalizeAlbumRecord(
     return { warning: "Skipped non-object album entry." };
   }
 
-  const youtubePlaylistId = asOptionalString(raw.youtubePlaylistId);
-  const youtubeVideoId = asOptionalString(raw.youtubeVideoId);
+  const rawPlaylistId = asOptionalString(raw.youtubePlaylistId);
+  const rawVideoId = asOptionalString(raw.youtubeVideoId);
+  const youtubePlaylistId =
+    rawPlaylistId && isValidYouTubePlaylistId(rawPlaylistId)
+      ? rawPlaylistId
+      : undefined;
+  const youtubeVideoId =
+    rawVideoId && isValidYouTubeVideoId(rawVideoId) ? rawVideoId : undefined;
   const title = asOptionalString(raw.title);
   const artist = asOptionalString(raw.artist) ?? "Unknown Artist";
 
@@ -320,9 +391,27 @@ export function normalizeAlbumRecord(
     return { warning: "Skipped album entry missing required 'title'." };
   }
 
+  const rawSourceUrl = asOptionalString(raw.sourceUrl);
+  const safeSourceUrl = sanitizeHttpUrl(rawSourceUrl);
   const sourceUrl =
-    asOptionalString(raw.sourceUrl) ??
-    buildSourceUrl({ youtubePlaylistId, youtubeVideoId });
+    safeSourceUrl ?? buildSourceUrl({ youtubePlaylistId, youtubeVideoId });
+
+  const rawCoverUrl = asOptionalString(raw.coverUrl);
+  const safeCoverUrl = sanitizeCoverUrl(rawCoverUrl);
+
+  const warnings: string[] = [];
+  if (rawPlaylistId && !youtubePlaylistId) {
+    warnings.push(`Ignored invalid youtubePlaylistId on "${title}".`);
+  }
+  if (rawVideoId && !youtubeVideoId) {
+    warnings.push(`Ignored invalid youtubeVideoId on "${title}".`);
+  }
+  if (rawSourceUrl && !safeSourceUrl) {
+    warnings.push(`Removed unsafe sourceUrl on "${title}".`);
+  }
+  if (rawCoverUrl && !safeCoverUrl) {
+    warnings.push(`Removed untrusted coverUrl on "${title}".`);
+  }
 
   const hasYouTubeSource = Boolean(youtubePlaylistId || youtubeVideoId);
   const rawLinkStatus = asOptionalString(raw.linkStatus);
@@ -352,7 +441,7 @@ export function normalizeAlbumRecord(
     youtubeVideoId,
     sourceUrl,
     coverUrl:
-      asOptionalString(raw.coverUrl) ??
+      safeCoverUrl ??
       (youtubeVideoId
         ? `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg`
         : undefined),
@@ -366,7 +455,10 @@ export function normalizeAlbumRecord(
     extra: extractExtraKeys(raw, ALBUM_KNOWN_KEYS),
   };
 
-  return { album };
+  return {
+    album,
+    warning: warnings.length > 0 ? warnings.join(" ") : undefined,
+  };
 }
 
 export function normalizePlaylistRecord(
@@ -435,11 +527,11 @@ export function normalizePlaylistRecord(
     const links: ReferenceLink[] = [];
     for (const item of raw.referenceLinks) {
       if (!isPlainObject(item)) continue;
-      const url = asOptionalString(item.url);
-      if (!url) continue;
+      const safeUrl = sanitizeHttpUrl(asOptionalString(item.url));
+      if (!safeUrl) continue;
       links.push({
-        label: asOptionalString(item.label) ?? url,
-        url,
+        label: asOptionalString(item.label) ?? safeUrl,
+        url: safeUrl,
       });
     }
     if (links.length > 0) referenceLinks = links;

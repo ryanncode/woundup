@@ -1,3 +1,4 @@
+import { sanitizeCoverUrl } from "../types/schema";
 import { ParsedYouTubeInput, deriveFallbackCoverUrl } from "./urlParser";
 
 export interface FetchedYouTubeMetadata {
@@ -37,7 +38,7 @@ export async function fetchYouTubeMetadata(
       title: data.title?.replace(/^Album\s*-\s*/i, "").trim(),
       artist: cleanChannelArtist(data.author_name),
       coverUrl:
-        data.thumbnail_url ??
+        sanitizeCoverUrl(data.thumbnail_url) ??
         deriveFallbackCoverUrl({ youtubeVideoId: parsed.youtubeVideoId }),
       youtubeVideoId: parsed.youtubeVideoId,
       source: "oembed",

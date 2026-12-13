@@ -2,12 +2,13 @@
 
 import { useState } from "react";
 import { Disc3 } from "lucide-react";
-import type {
-  AlbumKind,
-  RotationMode,
-  RotationTier,
-  SeasonSlot,
-  TimeSlot,
+import {
+  sanitizeCoverUrl,
+  type AlbumKind,
+  type RotationMode,
+  type RotationTier,
+  type SeasonSlot,
+  type TimeSlot,
 } from "../types/schema";
 
 export const ROTATION_MODE_META: Record<
@@ -106,17 +107,19 @@ export function AlbumArtwork({
   className?: string;
 }) {
   const [failed, setFailed] = useState(false);
+  const safeCoverUrl = sanitizeCoverUrl(coverUrl);
 
-  if (coverUrl && !failed) {
+  if (safeCoverUrl && !failed) {
     return (
       <div
         className={`relative overflow-hidden bg-slate-950 border border-slate-800 ${className}`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={coverUrl}
+          src={safeCoverUrl}
           alt={`${artist} — ${title}`}
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="w-full h-full object-cover"
         />

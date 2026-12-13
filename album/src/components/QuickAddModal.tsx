@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { ExternalLink, Loader2, Sparkles, Trash2, X } from "lucide-react";
 import {
   normalizeTags,
+  sanitizeCoverUrl,
   type AlbumKind,
   type AlbumRecord,
   type GenrePlaylist,
@@ -150,6 +151,14 @@ export function QuickAddModal({
     }
 
     const parsedYear = year.trim() ? Number(year.trim()) : undefined;
+    const rawCover = coverUrl.trim();
+    const safeCover = rawCover ? sanitizeCoverUrl(rawCover) : undefined;
+    if (rawCover && !safeCover) {
+      setErrorMessage(
+        "Cover Art URL must be an HTTPS URL on a YouTube artwork host (e.g. i.ytimg.com or lh3.googleusercontent.com).",
+      );
+      return;
+    }
 
     await onSave(
       {
@@ -162,7 +171,7 @@ export function QuickAddModal({
         youtubePlaylistId: ytPlaylistId,
         youtubeVideoId: ytVideoId,
         sourceUrl,
-        coverUrl: coverUrl.trim() || undefined,
+        coverUrl: safeCover,
         tags: normalizeTags(tagsInput.split(/[,\n]+/)),
         notes: notes.trim() || undefined,
       },

@@ -7,7 +7,7 @@ Local-first Progressive Web App for curating YouTube album genre/vibe playlists,
 - `src/types/schema.ts`: Canonical `AlbumRecord`, `GenrePlaylist`, `SavedTagQuery`, `PlaybackEvent`, and `LibraryDocument` types + validation.
 - `src/db/indexedDb.ts`: Client-side IndexedDB persistence (`woundup-album-db`).
 - `src/sync/`: JSON/YAML serialization preserving unknown keys, File System Access API disk linking, and "Copy AI Context" prompt export.
-- `src/youtube/`: YouTube/YT Music URL parser (`OLAK5uy_`, `PL`, `v=`, `youtu.be`), oEmbed/optional YouTube Data API v3 metadata fetcher, and YouTube IFrame Player API loader.
+- `src/youtube/`: YouTube/YT Music URL parser (`OLAK5uy_`, `PL`, `v=`, `youtu.be`), keyless oEmbed metadata helper, and YouTube IFrame Player API loader.
 - `src/rotation/`: Boolean tag filter engine (`AND`/`OR`/`NOT`), playback stats / Dusty Rotation calculation, and playlist queue scheduler (`sequential`, `shuffle`, `dusty-first`, `least-played`).
 - `src/store/useAlbumStore.ts`: Zustand store orchestrating local state, rotation, playback history, and disk sync.
 - `src/components/`: Dark slate/teal PWA UI shell mounted inside the shared site frame at `web/src/app/album/`.

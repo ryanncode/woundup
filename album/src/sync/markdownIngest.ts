@@ -11,6 +11,7 @@ import {
   generateId,
   normalizeTag,
   normalizeTags,
+  sanitizeHttpUrl,
   slugifyPart,
 } from "../types/schema";
 import { parseYouTubeInput, unwrapGoogleSearchUrl } from "../youtube/urlParser";
@@ -878,7 +879,7 @@ export function parsedMarkdownToRecords(
       kind: item.kind,
       youtubePlaylistId: item.youtubePlaylistId,
       youtubeVideoId: item.youtubeVideoId,
-      sourceUrl: item.sourceUrl,
+      sourceUrl: hasYt ? sanitizeHttpUrl(item.sourceUrl) : undefined,
       coverUrl: item.youtubeVideoId
         ? `https://i.ytimg.com/vi/${encodeURIComponent(item.youtubeVideoId)}/hqdefault.jpg`
         : undefined,

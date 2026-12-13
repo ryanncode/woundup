@@ -28,6 +28,7 @@ import {
 import type { ActiveView, TagFilterState } from "../store/useAlbumStore";
 import {
   isAlbumPlayable,
+  sanitizeHttpUrl,
   type AlbumRecord,
   type GenrePlaylist,
   type RotationMode,
@@ -538,18 +539,22 @@ export function PlaylistView({
                   Reference Links from Markdown
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {playlist.referenceLinks.map((ref, idx) => (
-                    <a
-                      key={idx}
-                      href={ref.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300"
-                    >
-                      {ref.label}
-                      <ExternalLink size={10} />
-                    </a>
-                  ))}
+                  {playlist.referenceLinks.map((ref, idx) => {
+                    const safeRefUrl = sanitizeHttpUrl(ref.url);
+                    if (!safeRefUrl) return null;
+                    return (
+                      <a
+                        key={idx}
+                        href={safeRefUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300"
+                      >
+                        {ref.label}
+                        <ExternalLink size={10} />
+                      </a>
+                    );
+                  })}
                 </div>
               </div>
             )}

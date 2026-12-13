@@ -638,7 +638,7 @@ export function MarkdownImportModal({
                               <a
                                 href={searchLinks.ytMusicSearchUrl}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] text-teal-300"
                               >
                                 Search YT Music
@@ -647,7 +647,7 @@ export function MarkdownImportModal({
                               <a
                                 href={searchLinks.youtubeAlbumSearchUrl}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-300"
                               >
                                 Search YouTube

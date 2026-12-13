@@ -15,7 +15,13 @@ import {
   StepBack,
   StepForward,
 } from "lucide-react";
-import type { AlbumRecord, GenrePlaylist } from "../types/schema";
+import {
+  isValidYouTubePlaylistId,
+  isValidYouTubeVideoId,
+  sanitizeHttpUrl,
+  type AlbumRecord,
+  type GenrePlaylist,
+} from "../types/schema";
 import {
   YTPlayerState,
   describeYouTubeError,
@@ -61,20 +67,27 @@ function loadAlbumSource(
   album: AlbumRecord,
   startTrackIndex = 0,
   startSeconds = 0,
-) {
-  if (album.youtubePlaylistId) {
+): boolean {
+  if (
+    album.youtubePlaylistId &&
+    isValidYouTubePlaylistId(album.youtubePlaylistId)
+  ) {
     player.loadPlaylist({
-      list: album.youtubePlaylistId,
+      list: album.youtubePlaylistId.trim(),
       listType: "playlist",
       index: startTrackIndex,
       startSeconds: Math.floor(startSeconds),
     });
-  } else if (album.youtubeVideoId) {
+    return true;
+  }
+  if (album.youtubeVideoId && isValidYouTubeVideoId(album.youtubeVideoId)) {
     player.loadVideoById({
-      videoId: album.youtubeVideoId,
+      videoId: album.youtubeVideoId.trim(),
       startSeconds: Math.floor(startSeconds),
     });
+    return true;
   }
+  return false;
 }
 
 export function PlayerDock({
@@ -171,12 +184,15 @@ export function PlayerDock({
               const cb = callbacksRef.current;
               const albumToLoad = cb.currentAlbum ?? targetAlbum;
               loadedAlbumIdRef.current = albumToLoad.id;
-              loadAlbumSource(
+              const started = loadAlbumSource(
                 ev.target,
                 albumToLoad,
                 cb.resumeTrackIndex,
                 cb.resumeTimeSeconds,
               );
+              if (!started) {
+                void cb.onPlayerError("Invalid YouTube playlist or video ID.", 2);
+              }
             },
             onStateChange: (ev) => {
               const cb = callbacksRef.current;
@@ -280,12 +296,18 @@ export function PlayerDock({
     if (loadedAlbumIdRef.current === currentAlbum.id) return;
 
     loadedAlbumIdRef.current = currentAlbum.id;
-    loadAlbumSource(
+    const started = loadAlbumSource(
       playerRef.current,
       currentAlbum,
       resumeTrackIndex,
       resumeTimeSeconds,
     );
+    if (!started) {
+      void callbacksRef.current.onPlayerError(
+        "Invalid YouTube playlist or video ID.",
+        2,
+      );
+    }
   }, [currentAlbum, isOnline, resumeTrackIndex, resumeTimeSeconds]);
 
   // Poll playback time & track index while playing
@@ -349,6 +371,7 @@ export function PlayerDock({
   }
 
   const queuePosition = rotationQueue.indexOf(currentAlbum.id);
+  const safeSourceUrl = sanitizeHttpUrl(currentAlbum.sourceUrl);
 
   return (
     <div className="sticky bottom-0 z-30 bg-slate-900/95 backdrop-blur border-t-2 border-slate-700 font-mono shadow-2xl">
@@ -406,11 +429,11 @@ export function PlayerDock({
               ? "Offline — YouTube streaming requires network connection."
               : playerError}
           </span>
-          {currentAlbum.sourceUrl && (
+          {safeSourceUrl && (
             <a
-              href={currentAlbum.sourceUrl}
+              href={safeSourceUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1 underline shrink-0 text-white"
             >
               Open YouTube <ExternalLink size={11} />

@@ -24,9 +24,15 @@ const BYPASS_HOSTS = new Set([
 const ARTWORK_HOSTS = new Set([
   "i.ytimg.com",
   "i9.ytimg.com",
+  "img.youtube.com",
   "lh3.googleusercontent.com",
   "yt3.googleusercontent.com",
+  "yt3.ggpht.com",
 ]);
+
+function isArtworkHost(hostname) {
+  return ARTWORK_HOSTS.has(hostname) || /^i\d*\.ytimg\.com$/.test(hostname);
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -70,7 +76,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Opportunistically cache album artwork thumbnails for offline browsing
-  if (ARTWORK_HOSTS.has(url.hostname)) {
+  if (isArtworkHost(url.hostname)) {
     event.respondWith(
       caches.open(ARTWORK_CACHE).then(async (cache) => {
         const cached = await cache.match(request);

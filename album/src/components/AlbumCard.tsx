@@ -17,6 +17,7 @@ import {
 import type { AlbumPlaybackStats } from "../rotation/filter";
 import {
   isAlbumPlayable,
+  sanitizeHttpUrl,
   type AlbumRecord,
   type RotationTier,
   type ViewMode,
@@ -101,7 +102,7 @@ function InlineUrlLinker({
         <a
           href={searchUrls.ytMusicSearchUrl}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-teal-300"
         >
           YT Music
@@ -110,7 +111,7 @@ function InlineUrlLinker({
         <a
           href={searchUrls.youtubeAlbumSearchUrl}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300"
         >
           YouTube
@@ -173,6 +174,7 @@ export function AlbumCard({
   onDrop,
 }: AlbumCardProps) {
   const playable = isAlbumPlayable(album);
+  const safeSourceUrl = sanitizeHttpUrl(album.sourceUrl);
   const isPlaylistOrderMode = orderIndex !== undefined;
   const playLabel = formatRelativePlay(
     stats?.lastPlayedAt,
@@ -405,11 +407,11 @@ export function AlbumCard({
               <Pencil size={13} />
             </button>
 
-            {album.sourceUrl && (
+            {safeSourceUrl && (
               <a
-                href={album.sourceUrl}
+                href={safeSourceUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 title="Open on YouTube"
                 className="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-white"
               >

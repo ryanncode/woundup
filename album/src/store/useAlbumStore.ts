@@ -49,10 +49,15 @@ import {
 } from "../sync/fileAccess";
 import {
   DEFAULT_ALBUM_SETTINGS,
+  buildSourceUrl,
   canonicalAlbumId,
   generateId,
   isAlbumPlayable,
+  isValidYouTubePlaylistId,
+  isValidYouTubeVideoId,
   normalizeTags,
+  sanitizeCoverUrl,
+  sanitizeHttpUrl,
   type AlbumKind,
   type AlbumLinkStatus,
   type AlbumRecord,
@@ -115,6 +120,8 @@ interface AlbumStoreState {
   trackDurationSeconds: number;
   activeSessionEventId: string | null;
   playerError: string | null;
+  consecutiveErrorSkips: number;
+  rapidEndStreak: number;
   isOnline: boolean;
 
   // Actions
@@ -266,7 +273,57 @@ interface AlbumStoreState {
 }
 
 let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let autoSkipTimer: ReturnType<typeof setTimeout> | null = null;
 let lastHistoryWriteMs = 0;
+
+const MAX_CONSECUTIVE_ERROR_SKIPS = 5;
+const MAX_RAPID_END_STREAK = 3;
+const AUTO_SKIP_DELAY_MS = 1000;
+const MIN_REAL_PLAY_SECONDS = 5;
+
+function clearAutoSkipTimer() {
+  if (autoSkipTimer) {
+    clearTimeout(autoSkipTimer);
+    autoSkipTimer = null;
+  }
+}
+
+function findNextHealthyQueueAlbum(
+  state: Pick<AlbumStoreState, "rotationQueue" | "currentAlbumId" | "albums">,
+): string | null {
+  const { rotationQueue, currentAlbumId, albums } = state;
+  if (rotationQueue.length <= 1) return null;
+  const albumMap = new Map(albums.map((a) => [a.id, a]));
+  const startIdx = currentAlbumId ? rotationQueue.indexOf(currentAlbumId) : -1;
+  const baseIdx = startIdx === -1 ? 0 : startIdx;
+
+  for (let offset = 1; offset < rotationQueue.length; offset++) {
+    const candidateId =
+      rotationQueue[(baseIdx + offset) % rotationQueue.length];
+    if (candidateId === currentAlbumId) continue;
+    const alb = albumMap.get(candidateId);
+    if (alb && isAlbumPlayable(alb) && alb.linkStatus !== "error") {
+      return candidateId;
+    }
+  }
+  return null;
+}
+
+function sanitizeReferenceLinks(
+  links?: ReferenceLink[],
+): ReferenceLink[] | undefined {
+  if (!links || links.length === 0) return undefined;
+  const clean: ReferenceLink[] = [];
+  for (const link of links) {
+    const safeUrl = sanitizeHttpUrl(link.url);
+    if (!safeUrl) continue;
+    clean.push({
+      label: link.label?.trim() || safeUrl,
+      url: safeUrl,
+    });
+  }
+  return clean.length > 0 ? clean : undefined;
+}
 
 function scheduleAutoDiskSync(
   get: () => AlbumStoreState,
@@ -391,6 +448,9 @@ function applyAlbumRemoval(
   const currentWasRemoved = Boolean(
     state.currentAlbumId && removedIdSet.has(state.currentAlbumId),
   );
+  if (currentWasRemoved) {
+    clearAutoSkipTimer();
+  }
 
   return {
     albums: state.albums.filter((a) => !removedIdSet.has(a.id)),
@@ -405,6 +465,8 @@ function applyAlbumRemoval(
     trackDurationSeconds: currentWasRemoved ? 0 : state.trackDurationSeconds,
     activeSessionEventId: currentWasRemoved ? null : state.activeSessionEventId,
     playerError: currentWasRemoved ? null : state.playerError,
+    consecutiveErrorSkips: currentWasRemoved ? 0 : state.consecutiveErrorSkips,
+    rapidEndStreak: currentWasRemoved ? 0 : state.rapidEndStreak,
   };
 }
 
@@ -435,6 +497,8 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   trackDurationSeconds: 0,
   activeSessionEventId: null,
   playerError: null,
+  consecutiveErrorSkips: 0,
+  rapidEndStreak: 0,
   isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
 
   hydrate: async () => {
@@ -509,7 +573,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       albumIds: Array.from(new Set(input.albumIds ?? [])),
       timeSlot: input.timeSlot,
       season: input.season,
-      referenceLinks: input.referenceLinks,
+      referenceLinks: sanitizeReferenceLinks(input.referenceLinks),
       createdAt: now,
       updatedAt: now,
     };
@@ -535,6 +599,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           ? patch.description.trim()
           : existing.description,
       tags: patch.tags !== undefined ? normalizeTags(patch.tags) : existing.tags,
+      referenceLinks:
+        patch.referenceLinks !== undefined
+          ? sanitizeReferenceLinks(patch.referenceLinks)
+          : existing.referenceLinks,
       updatedAt: new Date().toISOString(),
     };
     set((state) => ({
@@ -587,6 +655,8 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
             trackDurationSeconds: albumPatch.trackDurationSeconds,
             activeSessionEventId: albumPatch.activeSessionEventId,
             playerError: albumPatch.playerError,
+            consecutiveErrorSkips: albumPatch.consecutiveErrorSkips,
+            rapidEndStreak: albumPatch.rapidEndStreak,
           }
         : {}),
       selectedPlaylistId: nextSelected,
@@ -731,17 +801,25 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
   upsertAlbum: async (input, assignToPlaylistIds = []) => {
     const now = new Date().toISOString();
+    const youtubePlaylistId = isValidYouTubePlaylistId(input.youtubePlaylistId)
+      ? input.youtubePlaylistId!.trim()
+      : undefined;
+    const youtubeVideoId = isValidYouTubeVideoId(input.youtubeVideoId)
+      ? input.youtubeVideoId!.trim()
+      : undefined;
     const id = canonicalAlbumId({
       id: input.id,
-      youtubePlaylistId: input.youtubePlaylistId,
-      youtubeVideoId: input.youtubeVideoId,
+      youtubePlaylistId,
+      youtubeVideoId,
       artist: input.artist,
       title: input.title,
     });
     const existing = get().albums.find((a) => a.id === id);
-    const hasYt = Boolean(
-      input.youtubePlaylistId?.trim() || input.youtubeVideoId?.trim(),
-    );
+    const hasYt = Boolean(youtubePlaylistId || youtubeVideoId);
+    const safeSourceUrl = hasYt
+      ? sanitizeHttpUrl(input.sourceUrl) ??
+        buildSourceUrl({ youtubePlaylistId, youtubeVideoId })
+      : undefined;
 
     const record: AlbumRecord = {
       ...existing,
@@ -750,12 +828,12 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       artist: input.artist.trim() || "Unknown Artist",
       year: input.year,
       kind: input.kind ?? existing?.kind,
-      youtubePlaylistId: input.youtubePlaylistId?.trim() || undefined,
-      youtubeVideoId: input.youtubeVideoId?.trim() || undefined,
-      sourceUrl: input.sourceUrl?.trim() || undefined,
+      youtubePlaylistId,
+      youtubeVideoId,
+      sourceUrl: safeSourceUrl,
       coverUrl: deriveFallbackCoverUrl({
-        coverUrl: input.coverUrl ?? existing?.coverUrl,
-        youtubeVideoId: input.youtubeVideoId ?? existing?.youtubeVideoId,
+        coverUrl: sanitizeCoverUrl(input.coverUrl ?? existing?.coverUrl),
+        youtubeVideoId: youtubeVideoId ?? existing?.youtubeVideoId,
       }),
       tags: normalizeTags(input.tags),
       notes: input.notes?.trim() || undefined,
@@ -921,6 +999,8 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       trackDurationSeconds: patch.trackDurationSeconds,
       activeSessionEventId: patch.activeSessionEventId,
       playerError: patch.playerError,
+      consecutiveErrorSkips: patch.consecutiveErrorSkips,
+      rapidEndStreak: patch.rapidEndStreak,
     });
 
     await deleteAlbumRecords([albumId]);
@@ -959,6 +1039,8 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       trackDurationSeconds: patch.trackDurationSeconds,
       activeSessionEventId: patch.activeSessionEventId,
       playerError: patch.playerError,
+      consecutiveErrorSkips: patch.consecutiveErrorSkips,
+      rapidEndStreak: patch.rapidEndStreak,
       syncNotice: `Removed ${removedIds.length} album${removedIds.length === 1 ? "" : "s"} not in any active playlist.`,
     });
 
@@ -1110,9 +1192,12 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     });
     if (queue.length === 0) return;
 
+    clearAutoSkipTimer();
     set({
       rotationQueue: queue,
       rotationPlaylistId: playlistId,
+      consecutiveErrorSkips: 0,
+      rapidEndStreak: 0,
     });
     void beginPlaybackSession(get, set, queue[0], playlistId);
   },
@@ -1137,9 +1222,12 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     });
     if (queue.length === 0) return;
 
+    clearAutoSkipTimer();
     set({
       rotationQueue: queue,
       rotationPlaylistId: null,
+      consecutiveErrorSkips: 0,
+      rapidEndStreak: 0,
     });
     void beginPlaybackSession(get, set, queue[0], null);
   },
@@ -1159,10 +1247,16 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       get().startPlaylistRotation(playlistId, albumId);
       return;
     }
+    clearAutoSkipTimer();
     const queue = state.rotationQueue.includes(albumId)
       ? state.rotationQueue
       : [albumId, ...state.rotationQueue];
-    set({ rotationQueue: queue, rotationPlaylistId: null });
+    set({
+      rotationQueue: queue,
+      rotationPlaylistId: null,
+      consecutiveErrorSkips: 0,
+      rapidEndStreak: 0,
+    });
     void beginPlaybackSession(get, set, albumId, null);
   },
 
@@ -1193,7 +1287,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   stepRotation: async (direction, markCurrentCompleted = false) => {
+    clearAutoSkipTimer();
     const state = get();
+    set({ consecutiveErrorSkips: 0, rapidEndStreak: 0 });
     if (markCurrentCompleted && state.activeSessionEventId) {
       const currentEv = state.history.find(
         (h) => h.id === state.activeSessionEventId,
@@ -1252,6 +1348,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
     set((s) => ({
       history: s.history.map((h) => (h.id === evId ? updated : h)),
+      ...(updated.durationPlayedSeconds >= MIN_REAL_PLAY_SECONDS &&
+      s.rapidEndStreak > 0
+        ? { rapidEndStreak: 0 }
+        : {}),
     }));
 
     const nowMs = Date.now();
@@ -1263,12 +1363,15 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   handleAlbumEnded: async () => {
+    clearAutoSkipTimer();
     const state = get();
+    let playedSeconds = 0;
     if (state.activeSessionEventId) {
       const currentEv = state.history.find(
         (h) => h.id === state.activeSessionEventId,
       );
       if (currentEv) {
+        playedSeconds = currentEv.durationPlayedSeconds || 0;
         const completedEv: PlaybackEvent = {
           ...currentEv,
           endedAt: new Date().toISOString(),
@@ -1284,24 +1387,120 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       }
     }
 
-    if (state.settings.autoAdvanceOnAlbumEnd && state.rotationQueue.length > 1) {
-      await get().stepRotation("next", false);
-    } else {
-      set({ isPlaying: false });
+    const latest = get();
+    const nextRapidStreak =
+      playedSeconds >= MIN_REAL_PLAY_SECONDS ? 0 : latest.rapidEndStreak + 1;
+
+    if (!latest.settings.autoAdvanceOnAlbumEnd || latest.rotationQueue.length <= 1) {
+      set({ isPlaying: false, rapidEndStreak: nextRapidStreak });
+      return;
     }
+
+    if (nextRapidStreak >= MAX_RAPID_END_STREAK) {
+      set({
+        isPlaying: false,
+        rapidEndStreak: 0,
+        syncNotice:
+          "Auto-advance paused after consecutive instant endings.",
+      });
+      return;
+    }
+
+    const nextHealthyId = findNextHealthyQueueAlbum(latest);
+    if (!nextHealthyId) {
+      set({
+        isPlaying: false,
+        rapidEndStreak: 0,
+        syncNotice:
+          "Auto-advance paused: no healthy playable albums remain in queue.",
+      });
+      return;
+    }
+
+    set({ rapidEndStreak: nextRapidStreak });
+    await beginPlaybackSession(
+      get,
+      set,
+      nextHealthyId,
+      latest.rotationPlaylistId,
+    );
   },
 
-  setPlayingState: (isPlaying) => set({ isPlaying }),
+  setPlayingState: (isPlaying) => {
+    if (!isPlaying) {
+      clearAutoSkipTimer();
+    }
+    set((state) => ({
+      isPlaying,
+      consecutiveErrorSkips: isPlaying ? 0 : state.consecutiveErrorSkips,
+    }));
+  },
 
   setPlayerError: async (message, errorCode) => {
+    clearAutoSkipTimer();
     const state = get();
-    set({ playerError: message });
-    if (message && state.currentAlbumId) {
-      await get().markAlbumLinkStatus(state.currentAlbumId, "error", errorCode);
-      if (state.settings.autoSkipErrorAlbums && state.rotationQueue.length > 1) {
-        await get().stepRotation("next", false);
-      }
+    if (!message) {
+      set({ playerError: null, consecutiveErrorSkips: 0 });
+      return;
     }
+
+    set({ playerError: message });
+    const failedAlbumId = state.currentAlbumId;
+    if (!failedAlbumId) return;
+
+    await get().markAlbumLinkStatus(failedAlbumId, "error", errorCode);
+    const latest = get();
+    if (latest.currentAlbumId !== failedAlbumId) return;
+
+    if (!latest.settings.autoSkipErrorAlbums || latest.rotationQueue.length <= 1) {
+      set({ isPlaying: false });
+      return;
+    }
+
+    const nextStreak = latest.consecutiveErrorSkips + 1;
+    const maxSkips = Math.min(
+      MAX_CONSECUTIVE_ERROR_SKIPS,
+      latest.rotationQueue.length - 1,
+    );
+    const nextHealthyId = findNextHealthyQueueAlbum(latest);
+
+    if (!nextHealthyId || nextStreak > maxSkips) {
+      set({
+        isPlaying: false,
+        consecutiveErrorSkips: 0,
+        syncNotice:
+          "Auto-skip stopped after consecutive playback errors.",
+      });
+      return;
+    }
+
+    set({ consecutiveErrorSkips: nextStreak });
+    autoSkipTimer = setTimeout(() => {
+      autoSkipTimer = null;
+      const current = get();
+      if (
+        current.currentAlbumId !== failedAlbumId ||
+        !current.settings.autoSkipErrorAlbums
+      ) {
+        return;
+      }
+      const targetId = findNextHealthyQueueAlbum(current);
+      if (!targetId) {
+        set({
+          isPlaying: false,
+          consecutiveErrorSkips: 0,
+          syncNotice:
+            "Auto-skip stopped after consecutive playback errors.",
+        });
+        return;
+      }
+      void beginPlaybackSession(
+        get,
+        set,
+        targetId,
+        current.rotationPlaylistId,
+      );
+    }, AUTO_SKIP_DELAY_MS);
   },
 
   clearPlaybackHistory: async () => {

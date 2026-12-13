@@ -1,4 +1,10 @@
-import { buildSourceUrl, canonicalAlbumId } from "../types/schema";
+import {
+  buildSourceUrl,
+  canonicalAlbumId,
+  isValidYouTubePlaylistId,
+  isValidYouTubeVideoId,
+  sanitizeCoverUrl,
+} from "../types/schema";
 
 export interface ParsedYouTubeInput {
   youtubePlaylistId?: string;
@@ -113,10 +119,10 @@ export function parseYouTubeInput(rawInput: string): ParsedYouTubeInput | null {
     youtubeVideoId = parts[1];
   }
 
-  if (youtubePlaylistId && !/^[A-Za-z0-9_-]{8,}$/.test(youtubePlaylistId)) {
+  if (youtubePlaylistId && !isValidYouTubePlaylistId(youtubePlaylistId)) {
     youtubePlaylistId = undefined;
   }
-  if (youtubeVideoId && !VIDEO_ID_RE.test(youtubeVideoId)) {
+  if (youtubeVideoId && !isValidYouTubeVideoId(youtubeVideoId)) {
     youtubeVideoId = undefined;
   }
 
@@ -147,8 +153,9 @@ export function deriveFallbackCoverUrl(input: {
   coverUrl?: string;
   youtubeVideoId?: string;
 }): string | undefined {
-  if (input.coverUrl && input.coverUrl.trim()) return input.coverUrl.trim();
-  if (input.youtubeVideoId && input.youtubeVideoId.trim()) {
+  const safeCover = sanitizeCoverUrl(input.coverUrl);
+  if (safeCover) return safeCover;
+  if (input.youtubeVideoId && isValidYouTubeVideoId(input.youtubeVideoId)) {
     return `https://i.ytimg.com/vi/${encodeURIComponent(input.youtubeVideoId.trim())}/hqdefault.jpg`;
   }
   return undefined;
