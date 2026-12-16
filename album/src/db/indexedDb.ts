@@ -82,6 +82,11 @@ function getDb(): Promise<IDBPDatabase<AlbumDbSchema>> {
   return dbPromise;
 }
 
+export interface PersistedUiState {
+  activeView?: "playlist" | "all" | "dusty" | "history";
+  selectedPlaylistId?: string | null;
+}
+
 export interface PersistedAlbumState {
   albums: AlbumRecord[];
   playlists: GenrePlaylist[];
@@ -89,19 +94,28 @@ export interface PersistedAlbumState {
   history: PlaybackEvent[];
   settings: AlbumSettings;
   syncMeta: SyncMetadata;
+  uiState?: PersistedUiState;
 }
 
 export async function loadPersistedState(): Promise<PersistedAlbumState> {
   const db = await getDb();
-  const [albums, playlists, savedQueries, history, settingsEntry, syncMetaEntry] =
-    await Promise.all([
-      db.getAll("albums"),
-      db.getAll("playlists"),
-      db.getAll("savedQueries"),
-      db.getAll("history"),
-      db.get("meta", "settings"),
-      db.get("meta", "syncMeta"),
-    ]);
+  const [
+    albums,
+    playlists,
+    savedQueries,
+    history,
+    settingsEntry,
+    syncMetaEntry,
+    uiStateEntry,
+  ] = await Promise.all([
+    db.getAll("albums"),
+    db.getAll("playlists"),
+    db.getAll("savedQueries"),
+    db.getAll("history"),
+    db.get("meta", "settings"),
+    db.get("meta", "syncMeta"),
+    db.get("meta", "uiState"),
+  ]);
 
   const settings: AlbumSettings = {
     ...DEFAULT_ALBUM_SETTINGS,
@@ -110,6 +124,8 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
 
   const syncMeta: SyncMetadata =
     (syncMetaEntry?.value as SyncMetadata | undefined) ?? {};
+
+  const uiState = uiStateEntry?.value as PersistedUiState | undefined;
 
   return {
     albums,
@@ -120,6 +136,7 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     ),
     settings,
     syncMeta,
+    uiState,
   };
 }
 
@@ -217,6 +234,13 @@ export async function saveSettingsToDb(settings: AlbumSettings): Promise<void> {
 export async function saveSyncMetaToDb(syncMeta: SyncMetadata): Promise<void> {
   const db = await getDb();
   await db.put("meta", { key: "syncMeta", value: syncMeta });
+}
+
+export async function saveUiStateToDb(
+  uiState: PersistedUiState,
+): Promise<void> {
+  const db = await getDb();
+  await db.put("meta", { key: "uiState", value: uiState });
 }
 
 export async function saveFileHandleToDb(

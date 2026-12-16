@@ -17,7 +17,10 @@ vi.mock("../db/indexedDb", async () => {
   };
 });
 
-import { useAlbumStore } from "../store/useAlbumStore";
+import {
+  resolveRestoredNavigation,
+  useAlbumStore,
+} from "../store/useAlbumStore";
 
 function makeAlbum(id: string, title: string): AlbumRecord {
   const raw = id.replace(/^yt:/, "");
@@ -109,5 +112,52 @@ describe("playback session switching & playbackNonce", () => {
     useAlbumStore.getState().playAlbumFromContext(alb1.id, "pl_1");
     expect(useAlbumStore.getState().currentAlbumId).toBe(alb1.id);
     expect(useAlbumStore.getState().playbackNonce).toBe(5);
+  });
+
+  it("restores the last viewed playlist and view across reloads with safe fallback", () => {
+    const pls = [
+      makePlaylist("pl_1", "Playlist One", [alb1.id]),
+      makePlaylist("pl_2", "Playlist Two", [alb2.id]),
+    ];
+
+    expect(
+      resolveRestoredNavigation(
+        { activeView: "playlist", selectedPlaylistId: "pl_2" },
+        pls,
+      ),
+    ).toEqual({
+      activeView: "playlist",
+      selectedPlaylistId: "pl_2",
+    });
+
+    expect(
+      resolveRestoredNavigation(
+        { activeView: "dusty", selectedPlaylistId: "pl_2" },
+        pls,
+      ),
+    ).toEqual({
+      activeView: "dusty",
+      selectedPlaylistId: "pl_2",
+    });
+
+    expect(
+      resolveRestoredNavigation(
+        { activeView: "playlist", selectedPlaylistId: "pl_deleted" },
+        pls,
+      ),
+    ).toEqual({
+      activeView: "playlist",
+      selectedPlaylistId: "pl_1",
+    });
+
+    expect(
+      resolveRestoredNavigation(
+        { activeView: "playlist", selectedPlaylistId: "pl_2" },
+        [],
+      ),
+    ).toEqual({
+      activeView: "all",
+      selectedPlaylistId: null,
+    });
   });
 });

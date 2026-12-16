@@ -14,6 +14,8 @@ import {
   saveFileHandleToDb,
   saveSettingsToDb,
   saveSyncMetaToDb,
+  saveUiStateToDb,
+  type PersistedUiState,
   type SyncMetadata,
 } from "../db/indexedDb";
 import {
@@ -83,6 +85,86 @@ import {
 } from "../youtube/urlParser";
 
 export type ActiveView = "playlist" | "all" | "dusty" | "history";
+
+const UI_STATE_STORAGE_KEY = "woundup:album:ui-state";
+const VALID_ACTIVE_VIEWS: ReadonlySet<string> = new Set([
+  "playlist",
+  "all",
+  "dusty",
+  "history",
+]);
+
+function readLocalUiState(): PersistedUiState | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = window.localStorage.getItem(UI_STATE_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const rec = parsed as Record<string, unknown>;
+    return {
+      activeView:
+        typeof rec.activeView === "string" &&
+        VALID_ACTIVE_VIEWS.has(rec.activeView)
+          ? (rec.activeView as ActiveView)
+          : undefined,
+      selectedPlaylistId:
+        typeof rec.selectedPlaylistId === "string" ||
+        rec.selectedPlaylistId === null
+          ? rec.selectedPlaylistId
+          : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function persistUiNavigation(
+  activeView: ActiveView,
+  selectedPlaylistId: string | null,
+): void {
+  const payload: PersistedUiState = { activeView, selectedPlaylistId };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        UI_STATE_STORAGE_KEY,
+        JSON.stringify(payload),
+      );
+    } catch {
+      // ignore storage quota / private mode failures
+    }
+  }
+  void saveUiStateToDb(payload).catch(() => undefined);
+}
+
+/** Restores the last viewed playlist/view when still valid, falling back gracefully if deleted. */
+export function resolveRestoredNavigation(
+  saved: PersistedUiState | null | undefined,
+  playlists: readonly GenrePlaylist[],
+): { activeView: ActiveView; selectedPlaylistId: string | null } {
+  const firstPlaylistId = playlists[0]?.id ?? null;
+  const savedPlaylistId =
+    saved?.selectedPlaylistId &&
+    playlists.some((p) => p.id === saved.selectedPlaylistId)
+      ? saved.selectedPlaylistId
+      : null;
+
+  const selectedPlaylistId = savedPlaylistId ?? firstPlaylistId;
+  const rawView = saved?.activeView;
+  const validView =
+    rawView && VALID_ACTIVE_VIEWS.has(rawView)
+      ? (rawView as ActiveView)
+      : undefined;
+
+  if (validView && validView !== "playlist") {
+    return { activeView: validView, selectedPlaylistId };
+  }
+
+  return {
+    activeView: selectedPlaylistId ? "playlist" : "all",
+    selectedPlaylistId,
+  };
+}
 
 export interface TagFilterState {
   searchText: string;
@@ -574,7 +656,18 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         }
       }
 
-      const firstPlaylistId = persisted.playlists[0]?.id ?? null;
+      const localUi = readLocalUiState();
+      const candidateUi: PersistedUiState = {
+        activeView: localUi?.activeView ?? persisted.uiState?.activeView,
+        selectedPlaylistId:
+          localUi?.selectedPlaylistId !== undefined
+            ? localUi.selectedPlaylistId
+            : persisted.uiState?.selectedPlaylistId,
+      };
+      const restoredNav = resolveRestoredNavigation(
+        candidateUi,
+        persisted.playlists,
+      );
 
       set({
         hydrated: true,
@@ -587,20 +680,24 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         linkedFileHandle: extHandle,
         diskNeedsReconnect,
         diskModifiedExternally,
-        selectedPlaylistId: firstPlaylistId,
-        activeView: firstPlaylistId ? "playlist" : "all",
+        selectedPlaylistId: restoredNav.selectedPlaylistId,
+        activeView: restoredNav.activeView,
       });
     } catch {
       set({ hydrated: true });
     }
   },
 
-  setActiveView: (view, playlistId) =>
-    set((state) => ({
+  setActiveView: (view, playlistId) => {
+    const state = get();
+    const nextPlaylistId =
+      playlistId !== undefined ? playlistId : state.selectedPlaylistId;
+    set({
       activeView: view,
-      selectedPlaylistId:
-        playlistId !== undefined ? playlistId : state.selectedPlaylistId,
-    })),
+      selectedPlaylistId: nextPlaylistId,
+    });
+    persistUiNavigation(view, nextPlaylistId);
+  },
 
   setSyncNotice: (msg) => set({ syncNotice: msg }),
 
@@ -626,6 +723,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       selectedPlaylistId: playlist.id,
       activeView: "playlist",
     }));
+    persistUiNavigation("playlist", playlist.id);
     await putPlaylist(playlist);
     scheduleAutoDiskSync(get, "library");
     return playlist;
@@ -685,6 +783,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         ? `Deleted playlist "${target.name}" and removed ${removedAlbumIds.length} unshared album${removedAlbumIds.length === 1 ? "" : "s"} from library.`
         : `Deleted playlist "${target.name}".`;
 
+    const nextView: ActiveView =
+      state.selectedPlaylistId === id && !nextSelected ? "all" : state.activeView;
+
     set({
       playlists: albumPatch ? albumPatch.playlists : remainingPlaylists,
       ...(albumPatch
@@ -704,14 +805,12 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           }
         : {}),
       selectedPlaylistId: nextSelected,
-      activeView:
-        state.selectedPlaylistId === id && !nextSelected
-          ? "all"
-          : state.activeView,
+      activeView: nextView,
       rotationPlaylistId:
         state.rotationPlaylistId === id ? null : state.rotationPlaylistId,
       syncNotice: notice,
     });
+    persistUiNavigation(nextView, nextSelected);
 
     await deletePlaylistRecord(id);
     if (removedAlbumIds.length > 0) {
@@ -1283,6 +1382,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         exclude: q.exclude,
       },
     });
+    persistUiNavigation("all", get().selectedPlaylistId);
   },
 
   deleteSavedTagQuery: async (queryId) => {
@@ -1679,17 +1779,20 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         ? state.selectedPlaylistId
         : (merged.playlists[0]?.id ?? null);
 
+    const nextActiveView: ActiveView =
+      state.activeView === "playlist" && !nextSelectedPlaylistId
+        ? "all"
+        : state.activeView;
+
     set({
       albums: merged.albums,
       playlists: merged.playlists,
       savedQueries: merged.savedQueries,
       history: merged.history,
       selectedPlaylistId: nextSelectedPlaylistId,
-      activeView:
-        state.activeView === "playlist" && !nextSelectedPlaylistId
-          ? "all"
-          : state.activeView,
+      activeView: nextActiveView,
     });
+    persistUiNavigation(nextActiveView, nextSelectedPlaylistId);
 
     await replaceLibraryCollections({
       albums: merged.albums,
