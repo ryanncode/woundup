@@ -21,15 +21,19 @@ import {
   isAlbumPlayable,
   sanitizeHttpUrl,
   type AlbumRecord,
+  type PlaylistArcRole,
   type RotationTier,
   type ViewMode,
 } from "../types/schema";
 import { buildYouTubeSearchUrls } from "../youtube/urlParser";
 import { MarkdownProse } from "./MarkdownProse";
 import {
+  ARC_ROLE_LABELS,
   AlbumArtwork,
   KIND_LABELS,
+  PACE_LABELS,
   TIER_META,
+  VOCAL_LABELS,
   formatDuration,
   formatRelativePlay,
 } from "./shared";
@@ -48,6 +52,8 @@ interface AlbumCardProps {
   orderIndex?: number;
   totalInPlaylist?: number;
   tier?: RotationTier;
+  arcRole?: PlaylistArcRole;
+  axes?: string[];
   sections?: string[];
   showTierControl?: boolean;
   onPlay: () => void;
@@ -58,6 +64,7 @@ interface AlbumCardProps {
     rawUrl: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   onCycleTier?: () => void;
+  onChangeArcRole?: (role?: PlaylistArcRole) => void;
   onTagClick?: (tag: string) => void;
   onSectionClick?: (section: string) => void;
   onMoveUp?: () => void;
@@ -177,6 +184,8 @@ function ExpandedAlbumDetails({
   playLabel,
   stats,
   sections,
+  arcRole,
+  axes,
   safeSourceUrl,
   isPlaylistOrderMode,
   canMoveUp,
@@ -185,6 +194,7 @@ function ExpandedAlbumDetails({
   showTierControl = false,
   showRowControls = false,
   onCycleTier,
+  onChangeArcRole,
   onSectionClick,
   onTagClick,
   onMoveUp,
@@ -201,6 +211,8 @@ function ExpandedAlbumDetails({
   playLabel: string;
   stats?: AlbumPlaybackStats;
   sections?: string[];
+  arcRole?: PlaylistArcRole;
+  axes?: string[];
   safeSourceUrl?: string;
   isPlaylistOrderMode: boolean;
   canMoveUp: boolean;
@@ -209,6 +221,7 @@ function ExpandedAlbumDetails({
   showTierControl?: boolean;
   showRowControls?: boolean;
   onCycleTier?: () => void;
+  onChangeArcRole?: (role?: PlaylistArcRole) => void;
   onSectionClick?: (section: string) => void;
   onTagClick?: (tag: string) => void;
   onMoveUp?: () => void;
@@ -224,9 +237,27 @@ function ExpandedAlbumDetails({
   compactLinker?: boolean;
 }) {
   const tierMeta = TIER_META[tier];
+  const hasProgressionSignals = Boolean(
+    album.energy !== undefined ||
+      album.valence !== undefined ||
+      album.pace ||
+      album.vocalStyle ||
+      arcRole ||
+      album.label ||
+      album.origin,
+  );
+  const hasLineageSignals = Boolean(
+    album.producers?.length ||
+      album.influences?.length ||
+      axes?.length ||
+      album.moods?.length ||
+      album.textures?.length ||
+      album.themes?.length,
+  );
   const hasActionRow =
     (showRowControls &&
       ((showTierControl && onCycleTier) ||
+        onChangeArcRole ||
         isPlaylistOrderMode ||
         onEdit ||
         onRemoveFromPlaylist)) ||
@@ -258,6 +289,109 @@ function ExpandedAlbumDetails({
           <span className="text-amber-400/90">· Awaiting URL</span>
         )}
       </div>
+
+      {hasProgressionSignals && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+          {arcRole && (
+            <span className="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-500/50 text-teal-200 font-bold uppercase">
+              Role: {ARC_ROLE_LABELS[arcRole]}
+            </span>
+          )}
+          {album.energy !== undefined && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-amber-300">
+              Energy {album.energy}/5
+            </span>
+          )}
+          {album.valence !== undefined && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-sky-300">
+              Mood Tone {album.valence}/5
+            </span>
+          )}
+          {album.pace && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">
+              {PACE_LABELS[album.pace]}
+            </span>
+          )}
+          {album.vocalStyle && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">
+              {VOCAL_LABELS[album.vocalStyle]}
+            </span>
+          )}
+          {album.label && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+              Label: {album.label}
+            </span>
+          )}
+          {album.origin && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+              Origin: {album.origin}
+            </span>
+          )}
+        </div>
+      )}
+
+      {hasLineageSignals && (
+        <div className="space-y-1 text-[11px] text-slate-400">
+          {album.producers && album.producers.length > 0 && (
+            <div>
+              <span className="text-slate-500 uppercase text-[10px]">
+                Producers:{" "}
+              </span>
+              <span className="text-slate-300">
+                {album.producers.join(", ")}
+              </span>
+            </div>
+          )}
+          {album.influences && album.influences.length > 0 && (
+            <div>
+              <span className="text-slate-500 uppercase text-[10px]">
+                Lineage / Influences:{" "}
+              </span>
+              <span className="text-slate-300">
+                {album.influences.join(", ")}
+              </span>
+            </div>
+          )}
+          {axes && axes.length > 0 && (
+            <div>
+              <span className="text-slate-500 uppercase text-[10px]">
+                Axes:{" "}
+              </span>
+              <span className="text-teal-300">{axes.join(", ")}</span>
+            </div>
+          )}
+          {(album.moods?.length ||
+            album.textures?.length ||
+            album.themes?.length) && (
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              {(album.moods ?? []).map((m) => (
+                <span
+                  key={`m-${m}`}
+                  className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-sky-300"
+                >
+                  mood:{m}
+                </span>
+              ))}
+              {(album.textures ?? []).map((tx) => (
+                <span
+                  key={`t-${tx}`}
+                  className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-amber-300"
+                >
+                  tex:{tx}
+                </span>
+              ))}
+              {(album.themes ?? []).map((th) => (
+                <span
+                  key={`th-${th}`}
+                  className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-purple-300"
+                >
+                  theme:{th}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {sections && sections.length > 0 && (
         <div className="flex flex-wrap gap-1">
@@ -307,6 +441,25 @@ function ExpandedAlbumDetails({
             >
               Tier: {tierMeta.short}
             </button>
+          )}
+          {showRowControls && onChangeArcRole && (
+            <select
+              value={arcRole ?? ""}
+              onChange={(e) =>
+                onChangeArcRole(
+                  (e.target.value as PlaylistArcRole) || undefined,
+                )
+              }
+              aria-label="Sequence arc role"
+              className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-300"
+            >
+              <option value="">Role: Auto</option>
+              {(Object.keys(ARC_ROLE_LABELS) as PlaylistArcRole[]).map((r) => (
+                <option key={r} value={r}>
+                  Role: {ARC_ROLE_LABELS[r]}
+                </option>
+              ))}
+            </select>
           )}
           {showRowControls && isPlaylistOrderMode && (
             <>
@@ -415,6 +568,8 @@ export function AlbumCard({
   orderIndex,
   totalInPlaylist,
   tier = "medium",
+  arcRole,
+  axes,
   sections,
   showTierControl = false,
   onPlay,
@@ -422,6 +577,7 @@ export function AlbumCard({
   onEdit,
   onLinkYouTubeUrl,
   onCycleTier,
+  onChangeArcRole,
   onTagClick,
   onSectionClick,
   onMoveUp,
@@ -629,9 +785,12 @@ export function AlbumCard({
               canMoveUp={canMoveUp}
               canMoveDown={canMoveDown}
               tier={tier}
+              arcRole={arcRole}
+              axes={axes}
               showTierControl={showTierControl}
               showRowControls
               onCycleTier={onCycleTier}
+              onChangeArcRole={onChangeArcRole}
               onSectionClick={onSectionClick}
               onTagClick={onTagClick}
               onMoveUp={onMoveUp}
@@ -762,6 +921,8 @@ export function AlbumCard({
             playLabel={playLabel}
             stats={stats}
             sections={sections}
+            arcRole={arcRole}
+            axes={axes}
             safeSourceUrl={safeSourceUrl}
             isPlaylistOrderMode={isPlaylistOrderMode}
             canMoveUp={canMoveUp}

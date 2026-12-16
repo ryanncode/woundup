@@ -447,6 +447,9 @@ export function AlbumShell({
               onSetPlaylistAlbumTier={(plId, albId, tier) =>
                 void store.setPlaylistAlbumTier(plId, albId, tier)
               }
+              onSetPlaylistAlbumRole={(plId, albId, role) =>
+                void store.setPlaylistAlbumRole(plId, albId, role)
+              }
               onAddExistingToPlaylist={(plId, albId) =>
                 void store.addAlbumToPlaylist(plId, albId)
               }

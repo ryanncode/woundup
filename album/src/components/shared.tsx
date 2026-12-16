@@ -5,10 +5,13 @@ import { Disc3 } from "lucide-react";
 import {
   sanitizeCoverUrl,
   type AlbumKind,
+  type PlaylistArcRole,
   type RotationMode,
   type RotationTier,
   type SeasonSlot,
+  type TempoPace,
   type TimeSlot,
+  type VocalPresence,
 } from "../types/schema";
 
 export const ROTATION_MODE_META: Record<
@@ -19,6 +22,26 @@ export const ROTATION_MODE_META: Record<
     short: "SEQ",
     label: "Sequential Order",
     hint: "Plays albums in your exact curated playlist order.",
+  },
+  "energy-arc": {
+    short: "ARC",
+    label: "Energy Arc (Warm-Up -> Peak -> Cool)",
+    hint: "Climbs from openers toward peak energy and winds back down cleanly.",
+  },
+  "energy-ramp": {
+    short: "RAMP",
+    label: "Energy & Pace Ramp",
+    hint: "Orders from calmest / slowest up to highest intensity.",
+  },
+  "sonic-drift": {
+    short: "DRIFT",
+    label: "Sonic & Lineage Drift",
+    hint: "Chains neighboring textures, energy, mood, labels, producers, and influences.",
+  },
+  chronological: {
+    short: "YEAR",
+    label: "Chronological Lineage",
+    hint: "Follows release years from earliest roots to newest releases.",
   },
   shuffle: {
     short: "SHUF",
@@ -71,6 +94,27 @@ export const KIND_LABELS: Record<AlbumKind, string> = {
   album: "Album",
   mix: "DJ Mix",
   track: "Track",
+};
+
+export const PACE_LABELS: Record<TempoPace, string> = {
+  slow: "Slow",
+  mid: "Mid Pace",
+  driving: "Driving",
+};
+
+export const VOCAL_LABELS: Record<VocalPresence, string> = {
+  instrumental: "Instrumental",
+  sparse: "Sparse Vocals",
+  vocal: "Vocal",
+};
+
+export const ARC_ROLE_LABELS: Record<PlaylistArcRole, string> = {
+  opener: "Opener",
+  anchor: "Anchor",
+  bridge: "Bridge",
+  peak: "Peak",
+  contrast: "Contrast",
+  closer: "Closer",
 };
 
 export function formatDuration(seconds?: number): string {

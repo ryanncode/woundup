@@ -3,9 +3,11 @@ import {
   AlbumRecord,
   GenrePlaylist,
   PlaybackEvent,
+  PlaylistArcRole,
   RotationMode,
   RotationTier,
   SeasonSlot,
+  TempoPace,
   TimeSlot,
   isAlbumPlayable,
   normalizeTag,
@@ -167,6 +169,15 @@ export function filterAlbums(
         album.title,
         album.artist,
         album.notes ?? "",
+        album.label ?? "",
+        album.origin ?? "",
+        album.producers?.join(" ") ?? "",
+        album.influences?.join(" ") ?? "",
+        album.moods?.join(" ") ?? "",
+        album.textures?.join(" ") ?? "",
+        album.themes?.join(" ") ?? "",
+        album.pace ?? "",
+        album.vocalStyle ?? "",
         album.year ? String(album.year) : "",
         album.youtubePlaylistId ?? "",
         album.youtubeVideoId ?? "",
@@ -407,6 +418,8 @@ export interface PlaylistAlbumFilterCriteria {
   tags: string[];
   tagMatchMode: "all" | "any";
   tiers: RotationTier[];
+  arcRoles: PlaylistArcRole[];
+  paces: TempoPace[];
   kinds: AlbumKind[];
   playability: PlaylistAlbumPlayability;
 }
@@ -417,6 +430,8 @@ export const EMPTY_PLAYLIST_ALBUM_FILTER: PlaylistAlbumFilterCriteria = {
   tags: [],
   tagMatchMode: "all",
   tiers: [],
+  arcRoles: [],
+  paces: [],
   kinds: [],
   playability: "all",
 };
@@ -440,6 +455,8 @@ export function countActivePlaylistAlbumFilters(
     (criteria.sections?.length ?? 0) +
     (criteria.tags?.length ?? 0) +
     (criteria.tiers?.length ?? 0) +
+    (criteria.arcRoles?.length ?? 0) +
+    (criteria.paces?.length ?? 0) +
     (criteria.kinds?.length ?? 0) +
     (criteria.playability && criteria.playability !== "all" ? 1 : 0)
   );
@@ -481,6 +498,8 @@ export function filterPlaylistAlbums(
   const tags = (criteria.tags ?? []).map(normalizeTag).filter(Boolean);
   const tagMatchMode = criteria.tagMatchMode ?? "all";
   const tiers = new Set(criteria.tiers ?? []);
+  const arcRoles = new Set(criteria.arcRoles ?? []);
+  const paces = new Set(criteria.paces ?? []);
   const kinds = new Set(criteria.kinds ?? []);
   const playability = criteria.playability ?? "all";
 
@@ -494,7 +513,12 @@ export function filterPlaylistAlbums(
     }
 
     if (tags.length > 0) {
-      const albumTags = new Set(album.tags.map(normalizeTag));
+      const albumTags = new Set([
+        ...album.tags.map(normalizeTag),
+        ...(album.moods ?? []).map(normalizeTag),
+        ...(album.textures ?? []).map(normalizeTag),
+        ...(album.themes ?? []).map(normalizeTag),
+      ]);
       const matched =
         tagMatchMode === "any"
           ? tags.some((t) => albumTags.has(t))
@@ -505,6 +529,15 @@ export function filterPlaylistAlbums(
     if (tiers.size > 0) {
       const tier = playlist.albumTiers?.[album.id] ?? "medium";
       if (!tiers.has(tier)) return false;
+    }
+
+    if (arcRoles.size > 0) {
+      const role = playlist.albumRoles?.[album.id];
+      if (!role || !arcRoles.has(role)) return false;
+    }
+
+    if (paces.size > 0) {
+      if (!album.pace || !paces.has(album.pace)) return false;
     }
 
     if (kinds.size > 0) {
@@ -528,10 +561,23 @@ export function filterPlaylistAlbums(
     }
 
     if (search) {
+      const albumAxes = playlist.albumAxes?.[album.id] ?? [];
+      const arcRole = playlist.albumRoles?.[album.id] ?? "";
       const haystack = [
         album.title,
         album.artist,
         album.notes ?? "",
+        album.label ?? "",
+        album.origin ?? "",
+        album.producers?.join(" ") ?? "",
+        album.influences?.join(" ") ?? "",
+        album.moods?.join(" ") ?? "",
+        album.textures?.join(" ") ?? "",
+        album.themes?.join(" ") ?? "",
+        album.pace ?? "",
+        album.vocalStyle ?? "",
+        arcRole,
+        albumAxes.join(" "),
         album.year ? String(album.year) : "",
         album.tags.join(" "),
         albumSections.join(" "),

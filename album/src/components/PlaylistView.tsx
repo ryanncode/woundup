@@ -44,8 +44,10 @@ import {
   type AlbumKind,
   type AlbumRecord,
   type GenrePlaylist,
+  type PlaylistArcRole,
   type RotationMode,
   type RotationTier,
+  type TempoPace,
   type ViewMode,
 } from "../types/schema";
 import { buildMissingUrlsPrompt } from "../sync/promptContext";
@@ -53,7 +55,9 @@ import { AlbumCard } from "./AlbumCard";
 import { MarkdownProse } from "./MarkdownProse";
 import { TagFilterBar } from "./TagFilterBar";
 import {
+  ARC_ROLE_LABELS,
   KIND_LABELS,
+  PACE_LABELS,
   ROTATION_MODE_META,
   SEASON_LABELS,
   TIER_META,
@@ -109,6 +113,11 @@ interface PlaylistViewProps {
     albumId: string,
     tier: RotationTier,
   ) => void;
+  onSetPlaylistAlbumRole?: (
+    playlistId: string,
+    albumId: string,
+    role?: PlaylistArcRole,
+  ) => void;
   onAddExistingToPlaylist: (playlistId: string, albumId: string) => void;
   onRemoveFromPlaylist: (playlistId: string, albumId: string) => void;
   onMovePlaylistAlbum: (
@@ -123,7 +132,15 @@ interface PlaylistViewProps {
   ) => void;
   onReorderPlaylist: (
     playlistId: string,
-    strategy: "dusty" | "least-played" | "alpha" | "shuffle",
+    strategy:
+      | "dusty"
+      | "least-played"
+      | "alpha"
+      | "shuffle"
+      | "energy-arc"
+      | "energy-ramp"
+      | "sonic-drift"
+      | "chronological",
   ) => void;
   onChangeTagFilter: (patch: Partial<TagFilterState>) => void;
   onCycleTag: (
@@ -161,6 +178,7 @@ export function PlaylistView({
   onEditAlbum,
   onLinkYouTubeUrl,
   onSetPlaylistAlbumTier,
+  onSetPlaylistAlbumRole,
   onAddExistingToPlaylist,
   onRemoveFromPlaylist,
   onMovePlaylistAlbum,
@@ -376,6 +394,24 @@ export function PlaylistView({
     const present = new Set<AlbumKind>();
     for (const alb of playlistRawAlbums) {
       present.add(alb.kind ?? "album");
+    }
+    return Array.from(present);
+  }, [playlistRawAlbums]);
+
+  const playlistArcRoles = useMemo(() => {
+    if (activeView !== "playlist" || !playlist?.albumRoles) return [];
+    const present = new Set<PlaylistArcRole>();
+    for (const alb of playlistRawAlbums) {
+      const r = playlist.albumRoles[alb.id];
+      if (r) present.add(r);
+    }
+    return Array.from(present);
+  }, [activeView, playlist, playlistRawAlbums]);
+
+  const playlistPaces = useMemo(() => {
+    const present = new Set<TempoPace>();
+    for (const alb of playlistRawAlbums) {
+      if (alb.pace) present.add(alb.pace);
     }
     return Array.from(present);
   }, [playlistRawAlbums]);
@@ -739,6 +775,30 @@ export function PlaylistView({
                 <span>Sort &amp; Save:</span>
                 <button
                   type="button"
+                  onClick={() => onReorderPlaylist(playlist.id, "energy-arc")}
+                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-teal-500/60 text-teal-300"
+                  title="Warm-up -> Peak -> Cool-down by energy & arc roles"
+                >
+                  Arc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onReorderPlaylist(playlist.id, "sonic-drift")}
+                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-teal-500/60 text-teal-300"
+                  title="Chain neighboring textures, energy, labels, producers & influences"
+                >
+                  Drift
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onReorderPlaylist(playlist.id, "chronological")}
+                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
+                  title="Sort chronologically by release year"
+                >
+                  Year
+                </button>
+                <button
+                  type="button"
                   onClick={() => onReorderPlaylist(playlist.id, "dusty")}
                   className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
                 >
@@ -946,6 +1006,74 @@ export function PlaylistView({
                     })}
                   </div>
                 </div>
+
+                {playlistArcRoles.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                      Arc Role
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {playlistArcRoles.map((role) => {
+                        const active =
+                          playlistAlbumFilter.arcRoles.includes(role);
+                        return (
+                          <button
+                            key={role}
+                            type="button"
+                            onClick={() =>
+                              setPlaylistAlbumFilter((prev) => ({
+                                ...prev,
+                                arcRoles: toggleFilterValue(
+                                  prev.arcRoles,
+                                  role,
+                                ),
+                              }))
+                            }
+                            className={`px-2 py-0.5 rounded border text-[11px] transition-colors ${
+                              active
+                                ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {ARC_ROLE_LABELS[role]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {playlistPaces.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                      Pace
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {playlistPaces.map((pace) => {
+                        const active = playlistAlbumFilter.paces.includes(pace);
+                        return (
+                          <button
+                            key={pace}
+                            type="button"
+                            onClick={() =>
+                              setPlaylistAlbumFilter((prev) => ({
+                                ...prev,
+                                paces: toggleFilterValue(prev.paces, pace),
+                              }))
+                            }
+                            className={`px-2 py-0.5 rounded border text-[11px] transition-colors ${
+                              active
+                                ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {PACE_LABELS[pace]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {playlistKinds.length > 1 && (
                   <div className="space-y-1.5">
@@ -1348,6 +1476,16 @@ export function PlaylistView({
                   allowReorder ? playlist?.albumIds.length : undefined
                 }
                 tier={currentTier}
+                arcRole={
+                  activeView === "playlist"
+                    ? playlist?.albumRoles?.[album.id]
+                    : undefined
+                }
+                axes={
+                  activeView === "playlist"
+                    ? playlist?.albumAxes?.[album.id]
+                    : undefined
+                }
                 sections={
                   activeView === "playlist"
                     ? playlist?.albumSections?.[album.id]
@@ -1372,6 +1510,11 @@ export function PlaylistView({
                           album.id,
                           TIER_META[currentTier].next,
                         )
+                    : undefined
+                }
+                onChangeArcRole={
+                  playlist && onSetPlaylistAlbumRole
+                    ? (role) => onSetPlaylistAlbumRole(playlist.id, album.id, role)
                     : undefined
                 }
                 onTagClick={(tag) => {
@@ -1483,6 +1626,16 @@ export function PlaylistView({
                   allowReorder ? playlist?.albumIds.length : undefined
                 }
                 tier={currentTier}
+                arcRole={
+                  activeView === "playlist"
+                    ? playlist?.albumRoles?.[album.id]
+                    : undefined
+                }
+                axes={
+                  activeView === "playlist"
+                    ? playlist?.albumAxes?.[album.id]
+                    : undefined
+                }
                 sections={
                   activeView === "playlist"
                     ? playlist?.albumSections?.[album.id]

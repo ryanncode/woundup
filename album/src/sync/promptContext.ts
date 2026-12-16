@@ -54,6 +54,7 @@ ${tagLine}
 ${albumLines}
 
 ## Expected Import Schema (YAML)
+Include as much encyclopedic and curatorial progression metadata per album as you can verify or confidently infer (especially \`energy\`, \`valence\`, \`pace\`, \`vocalStyle\`, \`label\`, \`origin\`, \`producers\`, \`influences\`, \`moods\`, \`textures\`, \`themes\`, and per-playlist \`albumRoles\` / \`albumAxes\`) so the scheduler can build energy arcs and sonic/lineage progressions:
 \`\`\`yaml
 version: 1
 albums:
@@ -62,18 +63,41 @@ albums:
     year: 2024
     youtubePlaylistId: "OLAK5uy_..." # Official YouTube Music album playlist ID (preferred)
     # youtubeVideoId: "..."         # Optional fallback if full album is a single video
+    energy: 3                       # 1 (ambient) to 5 (driving/climactic)
+    valence: 2                      # 1 (bleak/dark) to 5 (bright/uplifting)
+    pace: "mid"                     # slow | mid | driving
+    vocalStyle: "vocal"             # instrumental | sparse | vocal
+    label: "Record Label"
+    origin: "City or Scene"
+    producers:
+      - "Producer Name"
+    influences:
+      - "Related or Influence Artist"
+    moods:
+      - brooding
+      - wistful
+    textures:
+      - room-mic
+      - pedal-steel
+    themes:
+      - late-night-road
     tags:
       - dub-techno
       - late-night
     notes: "Optional listening notes or vibe description"
 playlists:
   - name: "Existing or New Vibe Playlist"
-    description: "Mood, energy, and listening context"
+    description: "Mood, energy arc, and listening context"
     tags:
       - dub-techno
-    rotationMode: "sequential" # sequential | shuffle | dusty-first | least-played
+    rotationMode: "sonic-drift" # sequential | shuffle | dusty-first | least-played | weighted-ab | energy-arc | energy-ramp | sonic-drift | chronological
     albumIds:
       - "yt:OLAK5uy_..." # Canonical ID: "yt:<youtubePlaylistId>" or "ytv:<youtubeVideoId>"
+    albumRoles:
+      "yt:OLAK5uy_...": "anchor" # opener | anchor | bridge | peak | contrast | closer
+    albumAxes:
+      "yt:OLAK5uy_...":
+        - "Pillar Artist A"
 \`\`\`
 `;
 }

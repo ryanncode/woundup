@@ -5,7 +5,23 @@ export type RotationMode =
   | "shuffle"
   | "dusty-first"
   | "least-played"
-  | "weighted-ab";
+  | "weighted-ab"
+  | "energy-arc"
+  | "energy-ramp"
+  | "sonic-drift"
+  | "chronological";
+
+export type TempoPace = "slow" | "mid" | "driving";
+
+export type VocalPresence = "instrumental" | "sparse" | "vocal";
+
+export type PlaylistArcRole =
+  | "opener"
+  | "anchor"
+  | "bridge"
+  | "peak"
+  | "contrast"
+  | "closer";
 
 export type RotationTier = "heavy" | "medium" | "deep";
 
@@ -42,6 +58,17 @@ export interface AlbumRecord {
   coverUrl?: string;
   tags: string[];
   notes?: string;
+  energy?: number;
+  valence?: number;
+  pace?: TempoPace;
+  vocalStyle?: VocalPresence;
+  label?: string;
+  origin?: string;
+  producers?: string[];
+  influences?: string[];
+  moods?: string[];
+  textures?: string[];
+  themes?: string[];
   trackCount?: number;
   durationSeconds?: number;
   linkStatus?: AlbumLinkStatus;
@@ -60,6 +87,8 @@ export interface GenrePlaylist {
   albumIds: string[];
   albumTiers?: Record<string, RotationTier>;
   albumSections?: Record<string, string[]>;
+  albumRoles?: Record<string, PlaylistArcRole>;
+  albumAxes?: Record<string, string[]>;
   timeSlot?: TimeSlot;
   season?: SeasonSlot;
   referenceLinks?: ReferenceLink[];
@@ -132,6 +161,25 @@ const VALID_ROTATION_MODES: ReadonlySet<string> = new Set([
   "dusty-first",
   "least-played",
   "weighted-ab",
+  "energy-arc",
+  "energy-ramp",
+  "sonic-drift",
+  "chronological",
+]);
+
+const VALID_PACES: ReadonlySet<string> = new Set(["slow", "mid", "driving"]);
+const VALID_VOCAL_STYLES: ReadonlySet<string> = new Set([
+  "instrumental",
+  "sparse",
+  "vocal",
+]);
+const VALID_ARC_ROLES: ReadonlySet<string> = new Set([
+  "opener",
+  "anchor",
+  "bridge",
+  "peak",
+  "contrast",
+  "closer",
 ]);
 
 const VALID_TIERS: ReadonlySet<string> = new Set(["heavy", "medium", "deep"]);
@@ -170,6 +218,17 @@ const ALBUM_KNOWN_KEYS = new Set([
   "coverUrl",
   "tags",
   "notes",
+  "energy",
+  "valence",
+  "pace",
+  "vocalStyle",
+  "label",
+  "origin",
+  "producers",
+  "influences",
+  "moods",
+  "textures",
+  "themes",
   "trackCount",
   "durationSeconds",
   "linkStatus",
@@ -186,6 +245,8 @@ const PLAYLIST_KNOWN_KEYS = new Set([
   "albumIds",
   "albumTiers",
   "albumSections",
+  "albumRoles",
+  "albumAxes",
   "timeSlot",
   "season",
   "referenceLinks",
@@ -282,6 +343,59 @@ export function normalizeTags(raw: unknown): string[] {
     }
   }
   return out;
+}
+
+export function normalizeStringList(raw: unknown): string[] | undefined {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(/[,;]+/)
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().replace(/\s+/g, " ");
+    const key = cleaned.toLowerCase();
+    if (cleaned && !seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function normalizeScaleRating(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (raw > 0 && raw < 1) {
+      return Math.max(1, Math.min(5, Math.round(raw * 4 + 1)));
+    }
+    if (raw >= 1 && raw <= 5) {
+      return Math.round(raw);
+    }
+    return undefined;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().toLowerCase();
+    const slashMatch = /^([1-5](?:\.\d+)?)\s*\/\s*5\b/.exec(trimmed);
+    if (slashMatch) {
+      return Math.max(1, Math.min(5, Math.round(Number(slashMatch[1]))));
+    }
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num >= 1 && num <= 5) {
+      return Math.round(num);
+    }
+  }
+  return undefined;
+}
+
+function normalizeOptionalTagArray(raw: unknown): string[] | undefined {
+  const arr = Array.isArray(raw)
+    ? normalizeTags(raw)
+    : typeof raw === "string"
+      ? normalizeTags(raw.split(/[,;]+/))
+      : [];
+  return arr.length > 0 ? arr : undefined;
 }
 
 export function slugifyPart(raw: string): string {
@@ -431,6 +545,16 @@ export function normalizeAlbumRecord(
   const kind: AlbumKind | undefined =
     rawKind && VALID_KINDS.has(rawKind) ? (rawKind as AlbumKind) : undefined;
 
+  const rawPace = asOptionalString(raw.pace)?.toLowerCase();
+  const pace: TempoPace | undefined =
+    rawPace && VALID_PACES.has(rawPace) ? (rawPace as TempoPace) : undefined;
+
+  const rawVocal = asOptionalString(raw.vocalStyle)?.toLowerCase();
+  const vocalStyle: VocalPresence | undefined =
+    rawVocal && VALID_VOCAL_STYLES.has(rawVocal)
+      ? (rawVocal as VocalPresence)
+      : undefined;
+
   const album: AlbumRecord = {
     id: canonicalAlbumId({
       id: asOptionalString(raw.id),
@@ -453,6 +577,17 @@ export function normalizeAlbumRecord(
         : undefined),
     tags: normalizeTags(raw.tags),
     notes: asOptionalString(raw.notes),
+    energy: normalizeScaleRating(raw.energy),
+    valence: normalizeScaleRating(raw.valence),
+    pace,
+    vocalStyle,
+    label: asOptionalString(raw.label),
+    origin: asOptionalString(raw.origin),
+    producers: normalizeStringList(raw.producers),
+    influences: normalizeStringList(raw.influences),
+    moods: normalizeOptionalTagArray(raw.moods),
+    textures: normalizeOptionalTagArray(raw.textures),
+    themes: normalizeOptionalTagArray(raw.themes),
     trackCount: asOptionalNumber(raw.trackCount),
     durationSeconds: asOptionalNumber(raw.durationSeconds),
     linkStatus,
@@ -535,6 +670,31 @@ export function normalizePlaylistRecord(
     if (Object.keys(cleaned).length > 0) albumSections = cleaned;
   }
 
+  let albumRoles: Record<string, PlaylistArcRole> | undefined;
+  if (isPlainObject(raw.albumRoles)) {
+    const cleaned: Record<string, PlaylistArcRole> = {};
+    for (const [k, v] of Object.entries(raw.albumRoles)) {
+      if (typeof v === "string" && seen.has(k)) {
+        const lower = v.trim().toLowerCase();
+        if (VALID_ARC_ROLES.has(lower)) {
+          cleaned[k] = lower as PlaylistArcRole;
+        }
+      }
+    }
+    if (Object.keys(cleaned).length > 0) albumRoles = cleaned;
+  }
+
+  let albumAxes: Record<string, string[]> | undefined;
+  if (isPlainObject(raw.albumAxes)) {
+    const cleaned: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(raw.albumAxes)) {
+      if (!seen.has(k)) continue;
+      const list = normalizeStringList(v);
+      if (list && list.length > 0) cleaned[k] = list;
+    }
+    if (Object.keys(cleaned).length > 0) albumAxes = cleaned;
+  }
+
   const rawTimeSlot = asOptionalString(raw.timeSlot);
   const timeSlot =
     rawTimeSlot && VALID_TIME_SLOTS.has(rawTimeSlot)
@@ -573,6 +733,8 @@ export function normalizePlaylistRecord(
     albumIds,
     albumTiers,
     albumSections,
+    albumRoles,
+    albumAxes,
     timeSlot,
     season,
     referenceLinks,

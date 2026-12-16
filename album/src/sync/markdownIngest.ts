@@ -2,13 +2,18 @@ import {
   AlbumKind,
   AlbumRecord,
   GenrePlaylist,
+  PlaylistArcRole,
   ReferenceLink,
   RotationMode,
   SeasonSlot,
+  TempoPace,
   TimeSlot,
+  VocalPresence,
   buildPendingAlbumId,
   canonicalAlbumId,
   generateId,
+  normalizeScaleRating,
+  normalizeStringList,
   normalizeTag,
   normalizeTags,
   sanitizeHttpUrl,
@@ -36,6 +41,19 @@ export interface ParsedMarkdownAlbumItem {
   notes?: string;
   tags: string[];
   sections?: string[];
+  energy?: number;
+  valence?: number;
+  pace?: TempoPace;
+  vocalStyle?: VocalPresence;
+  label?: string;
+  origin?: string;
+  producers?: string[];
+  influences?: string[];
+  moods?: string[];
+  textures?: string[];
+  themes?: string[];
+  arcRole?: PlaylistArcRole;
+  axes?: string[];
   youtubePlaylistId?: string;
   youtubeVideoId?: string;
   sourceUrl?: string;
@@ -58,7 +76,7 @@ export interface ParsedMarkdownPlaylist {
 }
 
 const ATTRIBUTE_PREFIX_RE =
-  /^(?:the vibe|vibe|why it fits|why it works|why them|why|the sound|sound|the improv|the genius factor|sonic profile|sonic role|intersecting axes?|vocal twang[^:]*|guitar tone|key highlights|key track|key tracks|start with|start here|availability|companion releases|note on the sound|key album|genre|platforms?|notes?|description)\s*:\s*(.*)$/i;
+  /^(?:the vibe|vibe|why it fits|why it works|why them|why|the sound|sound|the improv|the genius factor|sonic profile|sonic role|intersecting axes?|axes|pillars?|vocal twang[^:]*|guitar tone|key highlights|key track|key tracks|start with|start here|availability|companion releases|note on the sound|key album|genre|platforms?|notes?|description|label|record label|origin|scene|region|hometown|producers?|produced by|influences?|associated acts?|lineage|for fans of|energy|valence|pace|tempo|vocals?|vocal style|vocal presence|moods?|textures?|production|sonic texture|themes?|arc role|sequence role|playlist role)\s*:\s*(.*)$/i;
 
 const URL_ATTRIBUTE_LABEL_RE =
   /^(?:youtube(?:\s+(?:link|url))?|active youtube link|listen|stream|link|url)\s*:?\s*$/i;
@@ -450,6 +468,161 @@ export function transformPlaylistMetadataSlots(
   });
 }
 
+function splitEntityNames(raw: string): string[] | undefined {
+  const cleaned = raw
+    .replace(/\.$/, "")
+    .replace(/,\s+and\s+/gi, ", ")
+    .replace(/\s+&\s+/g, ", ")
+    .replace(/\s+and\s+/gi, ", ");
+  return normalizeStringList(cleaned);
+}
+
+function parseEnergyWordOrScale(raw: string): number | undefined {
+  const scaled = normalizeScaleRating(raw);
+  if (scaled !== undefined) return scaled;
+  const lower = raw.toLowerCase();
+  if (/\b(?:ambient|very low|whisper|calm|sleep)\b/.test(lower)) return 1;
+  if (/\b(?:low|gentle|relaxed|subdued)\b/.test(lower)) return 2;
+  if (/\b(?:mid|medium|moderate|steady)\b/.test(lower)) return 3;
+  if (/\b(?:high|energetic|urgent|intense|upbeat)\b/.test(lower)) return 4;
+  if (/\b(?:explosive|peak|relentless|ferocious|climax)\b/.test(lower)) return 5;
+  return undefined;
+}
+
+function parseValenceWordOrScale(raw: string): number | undefined {
+  const scaled = normalizeScaleRating(raw);
+  if (scaled !== undefined) return scaled;
+  const lower = raw.toLowerCase();
+  if (/\b(?:bleak|despair|grim|ominous)\b/.test(lower)) return 1;
+  if (/\b(?:dark|melanchol\w*|brooding|moody|somber)\b/.test(lower)) return 2;
+  if (/\b(?:bittersweet|wistful|mixed|neutral)\b/.test(lower)) return 3;
+  if (/\b(?:warm|hopeful|uplifting|bright)\b/.test(lower)) return 4;
+  if (/\b(?:euphoric|joyful|sunny|radiant)\b/.test(lower)) return 5;
+  return undefined;
+}
+
+function parsePaceValue(raw: string): TempoPace | undefined {
+  const lower = raw.toLowerCase();
+  if (/\b(?:slow|unhurried|glacial|downtempo|ballad|sparse)\b/.test(lower)) {
+    return "slow";
+  }
+  if (/\b(?:driving|fast|upbeat|motorik|punk-tempo|propulsive|uptempo)\b/.test(lower)) {
+    return "driving";
+  }
+  if (/\b(?:mid|medium|moderate|mid-tempo|midtempo|steady|groove)\b/.test(lower)) {
+    return "mid";
+  }
+  return undefined;
+}
+
+function parseVocalPresenceValue(raw: string): VocalPresence | undefined {
+  const lower = raw.toLowerCase();
+  if (/\b(?:instrumental|no vocals|wordless)\b/.test(lower)) {
+    return "instrumental";
+  }
+  if (/\b(?:sparse|minimal vocals|occasional|wordless vocals)\b/.test(lower)) {
+    return "sparse";
+  }
+  if (/\b(?:vocal|sung|spoken|narration|harmonies)\b/.test(lower)) {
+    return "vocal";
+  }
+  return undefined;
+}
+
+function parseArcRoleValue(raw: string): PlaylistArcRole | undefined {
+  const lower = raw.toLowerCase();
+  if (/\bopener\b/.test(lower)) return "opener";
+  if (/\banchor\b/.test(lower)) return "anchor";
+  if (/\bbridge\b/.test(lower)) return "bridge";
+  if (/\b(?:peak|climax)\b/.test(lower)) return "peak";
+  if (/\bcontrast\b/.test(lower)) return "contrast";
+  if (/\bcloser\b/.test(lower)) return "closer";
+  return undefined;
+}
+
+function applyStructuredAttribute(
+  item: ParsedMarkdownAlbumItem,
+  rawHeader: string,
+  rawValue: string,
+): boolean {
+  const header = rawHeader.trim().toLowerCase();
+  const val = rawValue.trim();
+  if (!val) return false;
+
+  if (/^(?:label|record label)$/.test(header)) {
+    item.label = val.replace(/\.$/, "");
+    return true;
+  }
+  if (/^(?:origin|scene|region|hometown)$/.test(header)) {
+    item.origin = val.replace(/\.$/, "");
+    return true;
+  }
+  if (/^(?:producers?|produced by)$/.test(header)) {
+    const list = splitEntityNames(val);
+    if (list) item.producers = normalizeStringList([...(item.producers ?? []), ...list]);
+    return true;
+  }
+  if (/^(?:influences?|associated acts?|lineage|for fans of)$/.test(header)) {
+    const list = splitEntityNames(val);
+    if (list) item.influences = normalizeStringList([...(item.influences ?? []), ...list]);
+    return true;
+  }
+  if (/^(?:intersecting axes?|axes|pillars?)$/.test(header)) {
+    const list = splitEntityNames(val);
+    if (list) {
+      item.axes = normalizeStringList([...(item.axes ?? []), ...list]);
+      item.influences = normalizeStringList([
+        ...(item.influences ?? []),
+        ...list,
+      ]);
+    }
+    return false; // Also keep Intersecting Axes readable in notes
+  }
+  if (header === "energy") {
+    const e = parseEnergyWordOrScale(val);
+    if (e !== undefined) item.energy = e;
+    return e !== undefined;
+  }
+  if (/^(?:valence|tone)$/.test(header)) {
+    const v = parseValenceWordOrScale(val);
+    if (v !== undefined) item.valence = v;
+    return v !== undefined;
+  }
+  if (/^(?:pace|tempo)$/.test(header)) {
+    const p = parsePaceValue(val);
+    if (p) item.pace = p;
+    return Boolean(p);
+  }
+  if (/^(?:vocals?|vocal style|vocal presence)$/.test(header)) {
+    const vs = parseVocalPresenceValue(val);
+    if (vs) item.vocalStyle = vs;
+    return Boolean(vs);
+  }
+  if (/^moods?$/.test(header)) {
+    const list = normalizeTags(val.split(/[,;/]+/));
+    if (list.length > 0) item.moods = normalizeTags([...(item.moods ?? []), ...list]);
+    return true;
+  }
+  if (/^(?:textures?|production|sonic texture)$/.test(header)) {
+    const list = normalizeTags(val.split(/[,;/]+/));
+    if (list.length > 0) {
+      item.textures = normalizeTags([...(item.textures ?? []), ...list]);
+    }
+    return true;
+  }
+  if (/^themes?$/.test(header)) {
+    const list = normalizeTags(val.split(/[,;/]+/));
+    if (list.length > 0) item.themes = normalizeTags([...(item.themes ?? []), ...list]);
+    return true;
+  }
+  if (/^(?:arc role|sequence role|playlist role)$/.test(header)) {
+    const role = parseArcRoleValue(val);
+    if (role) item.arcRole = role;
+    return Boolean(role);
+  }
+  return false;
+}
+
 function dedupeItems(
   items: ParsedMarkdownAlbumItem[],
 ): ParsedMarkdownAlbumItem[] {
@@ -486,6 +659,46 @@ function dedupeItems(
       byKey.set(`ytv:${item.youtubeVideoId}`, existing);
     }
     if (!existing.year && item.year) existing.year = item.year;
+    if (!existing.energy && item.energy) existing.energy = item.energy;
+    if (!existing.valence && item.valence) existing.valence = item.valence;
+    if (!existing.pace && item.pace) existing.pace = item.pace;
+    if (!existing.vocalStyle && item.vocalStyle) existing.vocalStyle = item.vocalStyle;
+    if (!existing.label && item.label) existing.label = item.label;
+    if (!existing.origin && item.origin) existing.origin = item.origin;
+    if (!existing.arcRole && item.arcRole) existing.arcRole = item.arcRole;
+    if (item.producers?.length) {
+      existing.producers = normalizeStringList([
+        ...(existing.producers ?? []),
+        ...item.producers,
+      ]);
+    }
+    if (item.influences?.length) {
+      existing.influences = normalizeStringList([
+        ...(existing.influences ?? []),
+        ...item.influences,
+      ]);
+    }
+    if (item.axes?.length) {
+      existing.axes = normalizeStringList([
+        ...(existing.axes ?? []),
+        ...item.axes,
+      ]);
+    }
+    if (item.moods?.length) {
+      existing.moods = normalizeTags([...(existing.moods ?? []), ...item.moods]);
+    }
+    if (item.textures?.length) {
+      existing.textures = normalizeTags([
+        ...(existing.textures ?? []),
+        ...item.textures,
+      ]);
+    }
+    if (item.themes?.length) {
+      existing.themes = normalizeTags([
+        ...(existing.themes ?? []),
+        ...item.themes,
+      ]);
+    }
     if (item.notes) {
       if (!existing.notes) {
         existing.notes = item.notes;
@@ -543,9 +756,32 @@ function parseTableBlock(
   const orderCol = headers.findIndex((h) =>
     /^(?:order|#|no\.?|rank|index)$/i.test(h.trim()),
   );
-  const notesCols = headers
+  const structuredHeaderCols = headers
     .map((h, idx) => {
       if (idx === albumCol || idx === artistCol || idx === yearCol || idx === urlCol || idx === orderCol) {
+        return null;
+      }
+      if (
+        /^(?:label|record label|origin|scene|region|hometown|producers?|produced by|influences?|associated acts?|lineage|for fans of|intersecting axes?|axes|pillars?|energy|valence|pace|tempo|vocals?|vocal style|vocal presence|moods?|textures?|production|sonic texture|themes?|arc role|sequence role|playlist role)$/i.test(
+          h.trim(),
+        )
+      ) {
+        return { idx, header: h.trim() };
+      }
+      return null;
+    })
+    .filter((entry): entry is { idx: number; header: string } => entry !== null);
+  const structuredColIndices = new Set(structuredHeaderCols.map((c) => c.idx));
+  const notesCols = headers
+    .map((h, idx) => {
+      if (
+        idx === albumCol ||
+        idx === artistCol ||
+        idx === yearCol ||
+        idx === urlCol ||
+        idx === orderCol ||
+        structuredColIndices.has(idx)
+      ) {
         return -1;
       }
       if (
@@ -624,7 +860,7 @@ function parseTableBlock(
 
     const hasYt = Boolean(youtubePlaylistId || youtubeVideoId);
     const isResolvedArtist = Boolean(artist && artist !== "Unknown Artist");
-    items.push({
+    const rowItem: ParsedMarkdownAlbumItem = {
       tempId: generateId("imp"),
       title,
       artist: artist || "Unknown Artist",
@@ -639,7 +875,12 @@ function parseTableBlock(
       confidence: hasYt ? "high" : isResolvedArtist ? "medium" : "low",
       selected: hasYt || isResolvedArtist,
       rawSource: tableLines[r],
-    });
+    };
+    for (const col of structuredHeaderCols) {
+      const val = stripMarkdownFormatting(cells[col.idx] ?? "");
+      if (val) applyStructuredAttribute(rowItem, col.header, val);
+    }
+    items.push(rowItem);
   }
 
   return { items, consumedAsAlbums: items.length > 0 };
@@ -982,9 +1223,19 @@ export function parseMarkdownPlaylist(
       const attrMatch = ATTRIBUTE_PREFIX_RE.exec(plainBody);
       if (attrMatch && lastAlbumItem) {
         const cleanedAttr = plainBody.trim();
-        lastAlbumItem.notes = lastAlbumItem.notes
-          ? `${lastAlbumItem.notes} · ${cleanedAttr}`
-          : cleanedAttr;
+        const colonIdx = cleanedAttr.indexOf(":");
+        const headerPart = colonIdx >= 0 ? cleanedAttr.slice(0, colonIdx) : "";
+        const valPart = colonIdx >= 0 ? cleanedAttr.slice(colonIdx + 1) : "";
+        const consumedPurely = applyStructuredAttribute(
+          lastAlbumItem,
+          headerPart,
+          valPart,
+        );
+        if (!consumedPurely) {
+          lastAlbumItem.notes = lastAlbumItem.notes
+            ? `${lastAlbumItem.notes} · ${cleanedAttr}`
+            : cleanedAttr;
+        }
         continue;
       }
 
@@ -1096,6 +1347,8 @@ export function parsedMarkdownToRecords(
   const albums: AlbumRecord[] = [];
   const albumIds: string[] = [];
   const albumSections: Record<string, string[]> = {};
+  const albumRoles: Record<string, PlaylistArcRole> = {};
+  const albumAxes: Record<string, string[]> = {};
 
   for (const item of parsed.items) {
     if (!item.selected) continue;
@@ -1127,6 +1380,17 @@ export function parsedMarkdownToRecords(
         : undefined,
       tags: normalizeTags(item.tags),
       notes: item.notes?.trim() || undefined,
+      energy: item.energy,
+      valence: item.valence,
+      pace: item.pace,
+      vocalStyle: item.vocalStyle,
+      label: item.label?.trim() || undefined,
+      origin: item.origin?.trim() || undefined,
+      producers: item.producers,
+      influences: item.influences,
+      moods: item.moods,
+      textures: item.textures,
+      themes: item.themes,
       linkStatus: hasYt ? "unverified" : "unlinked",
       addedAt: now,
     };
@@ -1140,6 +1404,13 @@ export function parsedMarkdownToRecords(
         new Set([...(albumSections[id] ?? []), ...item.sections]),
       );
     }
+    if (item.arcRole) {
+      albumRoles[id] = item.arcRole;
+    }
+    if (item.axes && item.axes.length > 0) {
+      albumAxes[id] =
+        normalizeStringList([...(albumAxes[id] ?? []), ...item.axes]) ?? [];
+    }
   }
 
   const playlist: GenrePlaylist = {
@@ -1150,6 +1421,8 @@ export function parsedMarkdownToRecords(
     rotationMode: parsed.rotationMode,
     albumIds,
     ...(Object.keys(albumSections).length > 0 ? { albumSections } : {}),
+    ...(Object.keys(albumRoles).length > 0 ? { albumRoles } : {}),
+    ...(Object.keys(albumAxes).length > 0 ? { albumAxes } : {}),
     timeSlot: parsed.timeSlot,
     season: parsed.season,
     referenceLinks:

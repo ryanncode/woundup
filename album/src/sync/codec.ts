@@ -5,7 +5,9 @@ import {
   LIBRARY_SCHEMA_VERSION,
   LibraryDocument,
   PlaybackEvent,
+  PlaylistArcRole,
   SavedTagQuery,
+  normalizeStringList,
   normalizeTags,
   validateAndNormalizeLibrary,
 } from "../types/schema";
@@ -32,6 +34,21 @@ function stripMarkdownCodeFence(raw: string): string {
   const trimmed = raw.trim();
   const fenceMatch = /^```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
   return fenceMatch ? fenceMatch[1].trim() : trimmed;
+}
+
+function unionOptionalTags(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): string[] | undefined {
+  const combined = normalizeTags([...(a ?? []), ...(b ?? [])]);
+  return combined.length > 0 ? combined : undefined;
+}
+
+function unionOptionalStrings(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): string[] | undefined {
+  return normalizeStringList([...(a ?? []), ...(b ?? [])]);
 }
 
 function cleanUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -210,6 +227,20 @@ export function mergeLibraries(
         notes: incAlbum.notes ?? existing.notes,
         year: incAlbum.year ?? existing.year,
         kind: incAlbum.kind ?? existing.kind,
+        energy: incAlbum.energy ?? existing.energy,
+        valence: incAlbum.valence ?? existing.valence,
+        pace: incAlbum.pace ?? existing.pace,
+        vocalStyle: incAlbum.vocalStyle ?? existing.vocalStyle,
+        label: incAlbum.label ?? existing.label,
+        origin: incAlbum.origin ?? existing.origin,
+        producers: unionOptionalStrings(existing.producers, incAlbum.producers),
+        influences: unionOptionalStrings(
+          existing.influences,
+          incAlbum.influences,
+        ),
+        moods: unionOptionalTags(existing.moods, incAlbum.moods),
+        textures: unionOptionalTags(existing.textures, incAlbum.textures),
+        themes: unionOptionalTags(existing.themes, incAlbum.themes),
         coverUrl: incAlbum.coverUrl ?? existing.coverUrl,
         tags: normalizeTags([...existing.tags, ...incAlbum.tags]),
         addedAt: existing.addedAt,
@@ -273,6 +304,23 @@ export function mergeLibraries(
         if (Object.keys(out).length > 0) mergedSections = out;
       }
 
+      let mergedAxes: Record<string, string[]> | undefined;
+      if (existing.albumAxes || incPl.albumAxes) {
+        const out: Record<string, string[]> = {};
+        for (const [albId, axes] of Object.entries(existing.albumAxes ?? {})) {
+          out[albId] = [...axes];
+        }
+        for (const [albId, axes] of Object.entries(incPl.albumAxes ?? {})) {
+          out[albId] = normalizeStringList([...(out[albId] ?? []), ...axes]) ?? [];
+        }
+        if (Object.keys(out).length > 0) mergedAxes = out;
+      }
+
+      const mergedRoles: Record<string, PlaylistArcRole> | undefined =
+        existing.albumRoles || incPl.albumRoles
+          ? { ...(existing.albumRoles ?? {}), ...(incPl.albumRoles ?? {}) }
+          : undefined;
+
       playlistById.set(matchedId, {
         ...existing,
         ...incPl,
@@ -285,6 +333,8 @@ export function mergeLibraries(
             ? { ...(existing.albumTiers ?? {}), ...(incPl.albumTiers ?? {}) }
             : undefined,
         albumSections: mergedSections,
+        albumRoles: mergedRoles,
+        albumAxes: mergedAxes,
         timeSlot: incPl.timeSlot ?? existing.timeSlot,
         season: incPl.season ?? existing.season,
         referenceLinks: mergedLinks.length > 0 ? mergedLinks : undefined,

@@ -3,11 +3,15 @@
 import { useMemo, useState } from "react";
 import { ExternalLink, Loader2, Sparkles, Trash2, X } from "lucide-react";
 import {
+  normalizeScaleRating,
+  normalizeStringList,
   normalizeTags,
   sanitizeCoverUrl,
   type AlbumKind,
   type AlbumRecord,
   type GenrePlaylist,
+  type TempoPace,
+  type VocalPresence,
 } from "../types/schema";
 import { fetchYouTubeMetadata } from "../youtube/metadata";
 import {
@@ -35,6 +39,17 @@ interface QuickAddModalProps {
       coverUrl?: string;
       tags: string[];
       notes?: string;
+      energy?: number;
+      valence?: number;
+      pace?: TempoPace;
+      vocalStyle?: VocalPresence;
+      label?: string;
+      origin?: string;
+      producers?: string[];
+      influences?: string[];
+      moods?: string[];
+      textures?: string[];
+      themes?: string[];
       trackCount?: number;
       durationSeconds?: number;
     },
@@ -74,6 +89,33 @@ export function QuickAddModal({
     editingAlbum?.tags.join(", ") ?? "",
   );
   const [notes, setNotes] = useState(editingAlbum?.notes ?? "");
+  const [energy, setEnergy] = useState(
+    editingAlbum?.energy ? String(editingAlbum.energy) : "",
+  );
+  const [valence, setValence] = useState(
+    editingAlbum?.valence ? String(editingAlbum.valence) : "",
+  );
+  const [pace, setPace] = useState<TempoPace | "">(editingAlbum?.pace ?? "");
+  const [vocalStyle, setVocalStyle] = useState<VocalPresence | "">(
+    editingAlbum?.vocalStyle ?? "",
+  );
+  const [label, setLabel] = useState(editingAlbum?.label ?? "");
+  const [origin, setOrigin] = useState(editingAlbum?.origin ?? "");
+  const [producersInput, setProducersInput] = useState(
+    editingAlbum?.producers?.join(", ") ?? "",
+  );
+  const [influencesInput, setInfluencesInput] = useState(
+    editingAlbum?.influences?.join(", ") ?? "",
+  );
+  const [moodsInput, setMoodsInput] = useState(
+    editingAlbum?.moods?.join(", ") ?? "",
+  );
+  const [texturesInput, setTexturesInput] = useState(
+    editingAlbum?.textures?.join(", ") ?? "",
+  );
+  const [themesInput, setThemesInput] = useState(
+    editingAlbum?.themes?.join(", ") ?? "",
+  );
   const [selectedPlaylists, setSelectedPlaylists] = useState<string[]>(
     initialSelectedPlaylists,
   );
@@ -174,6 +216,17 @@ export function QuickAddModal({
         coverUrl: safeCover,
         tags: normalizeTags(tagsInput.split(/[,\n]+/)),
         notes: notes.trim() || undefined,
+        energy: energy ? normalizeScaleRating(Number(energy)) : undefined,
+        valence: valence ? normalizeScaleRating(Number(valence)) : undefined,
+        pace: pace || undefined,
+        vocalStyle: vocalStyle || undefined,
+        label: label.trim() || undefined,
+        origin: origin.trim() || undefined,
+        producers: normalizeStringList(producersInput),
+        influences: normalizeStringList(influencesInput),
+        moods: normalizeTags(moodsInput.split(/[,\n]+/)),
+        textures: normalizeTags(texturesInput.split(/[,\n]+/)),
+        themes: normalizeTags(themesInput.split(/[,\n]+/)),
       },
       selectedPlaylists,
     );
@@ -390,6 +443,173 @@ export function QuickAddModal({
               className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none resize-none"
             />
           </div>
+
+          {/* Progression & Lineage Metadata */}
+          <details className="rounded border border-slate-800 bg-slate-950/60 p-3">
+            <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-wider text-teal-300 select-none">
+              Progression &amp; Lineage Metadata (Optional)
+            </summary>
+            <div className="mt-3 space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Energy (1–5)
+                  </label>
+                  <select
+                    value={energy}
+                    onChange={(e) => setEnergy(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
+                  >
+                    <option value="">Unset</option>
+                    <option value="1">1 · Ambient</option>
+                    <option value="2">2 · Low</option>
+                    <option value="3">3 · Mid</option>
+                    <option value="4">4 · High</option>
+                    <option value="5">5 · Peak</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Mood Tone (1–5)
+                  </label>
+                  <select
+                    value={valence}
+                    onChange={(e) => setValence(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
+                  >
+                    <option value="">Unset</option>
+                    <option value="1">1 · Bleak</option>
+                    <option value="2">2 · Dark</option>
+                    <option value="3">3 · Wistful</option>
+                    <option value="4">4 · Warm</option>
+                    <option value="5">5 · Bright</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Pace
+                  </label>
+                  <select
+                    value={pace}
+                    onChange={(e) => setPace(e.target.value as TempoPace | "")}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
+                  >
+                    <option value="">Unset</option>
+                    <option value="slow">Slow</option>
+                    <option value="mid">Mid</option>
+                    <option value="driving">Driving</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Vocals
+                  </label>
+                  <select
+                    value={vocalStyle}
+                    onChange={(e) =>
+                      setVocalStyle(e.target.value as VocalPresence | "")
+                    }
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
+                  >
+                    <option value="">Unset</option>
+                    <option value="instrumental">Instrumental</option>
+                    <option value="sparse">Sparse</option>
+                    <option value="vocal">Vocal</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Record Label
+                  </label>
+                  <input
+                    type="text"
+                    value={label}
+                    onChange={(e) => setLabel(e.target.value)}
+                    placeholder="e.g. Matador, ECM"
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Origin / Scene
+                  </label>
+                  <input
+                    type="text"
+                    value={origin}
+                    onChange={(e) => setOrigin(e.target.value)}
+                    placeholder="e.g. Austin, TX / Pacific NW"
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Producers (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={producersInput}
+                    onChange={(e) => setProducersInput(e.target.value)}
+                    placeholder="e.g. Steve Albini, Isaac Brock"
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Influences / Lineage Artists
+                  </label>
+                  <input
+                    type="text"
+                    value={influencesInput}
+                    onChange={(e) => setInfluencesInput(e.target.value)}
+                    placeholder="e.g. Townes Van Zandt, Modest Mouse"
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Moods
+                  </label>
+                  <input
+                    type="text"
+                    value={moodsInput}
+                    onChange={(e) => setMoodsInput(e.target.value)}
+                    placeholder="brooding, wistful"
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Textures
+                  </label>
+                  <input
+                    type="text"
+                    value={texturesInput}
+                    onChange={(e) => setTexturesInput(e.target.value)}
+                    placeholder="room-mic, pedal-steel"
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    Themes
+                  </label>
+                  <input
+                    type="text"
+                    value={themesInput}
+                    onChange={(e) => setThemesInput(e.target.value)}
+                    placeholder="winter-solitude, highway"
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+              </div>
+            </div>
+          </details>
 
           {/* Playlists assignment */}
           {playlists.length > 0 && (

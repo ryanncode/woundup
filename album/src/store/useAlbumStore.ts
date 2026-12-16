@@ -55,6 +55,8 @@ import {
   isAlbumPlayable,
   isValidYouTubePlaylistId,
   isValidYouTubeVideoId,
+  normalizeScaleRating,
+  normalizeStringList,
   normalizeTags,
   sanitizeCoverUrl,
   sanitizeHttpUrl,
@@ -65,12 +67,15 @@ import {
   type GenrePlaylist,
   type LibraryDocument,
   type PlaybackEvent,
+  type PlaylistArcRole,
   type ReferenceLink,
   type RotationMode,
   type RotationTier,
   type SavedTagQuery,
   type SeasonSlot,
+  type TempoPace,
   type TimeSlot,
+  type VocalPresence,
 } from "../types/schema";
 import {
   deriveFallbackCoverUrl,
@@ -182,12 +187,25 @@ interface AlbumStoreState {
   ) => Promise<void>;
   reorderPlaylistByStrategy: (
     playlistId: string,
-    strategy: "dusty" | "least-played" | "alpha" | "shuffle",
+    strategy:
+      | "dusty"
+      | "least-played"
+      | "alpha"
+      | "shuffle"
+      | "energy-arc"
+      | "energy-ramp"
+      | "sonic-drift"
+      | "chronological",
   ) => Promise<void>;
   setPlaylistAlbumTier: (
     playlistId: string,
     albumId: string,
     tier: RotationTier,
+  ) => Promise<void>;
+  setPlaylistAlbumRole: (
+    playlistId: string,
+    albumId: string,
+    role?: PlaylistArcRole,
   ) => Promise<void>;
 
   // Albums
@@ -204,6 +222,17 @@ interface AlbumStoreState {
       coverUrl?: string;
       tags: string[];
       notes?: string;
+      energy?: number;
+      valence?: number;
+      pace?: TempoPace;
+      vocalStyle?: VocalPresence;
+      label?: string;
+      origin?: string;
+      producers?: string[];
+      influences?: string[];
+      moods?: string[];
+      textures?: string[];
+      themes?: string[];
       trackCount?: number;
       durationSeconds?: number;
     },
@@ -788,6 +817,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       strategy,
       albumMap,
       statsMap,
+      {
+        albumRoles: pl.albumRoles,
+        albumAxes: pl.albumAxes,
+      },
     );
     const updated: GenrePlaylist = {
       ...pl,
@@ -811,6 +844,29 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const updated: GenrePlaylist = {
       ...pl,
       albumTiers: nextTiers,
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  setPlaylistAlbumRole: async (playlistId, albumId, role) => {
+    const pl = get().playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const nextRoles: Record<string, PlaylistArcRole> = {
+      ...(pl.albumRoles ?? {}),
+    };
+    if (role) {
+      nextRoles[albumId] = role;
+    } else {
+      delete nextRoles[albumId];
+    }
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumRoles: Object.keys(nextRoles).length > 0 ? nextRoles : undefined,
       updatedAt: new Date().toISOString(),
     };
     set((state) => ({
@@ -858,6 +914,49 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       }),
       tags: normalizeTags(input.tags),
       notes: input.notes?.trim() || undefined,
+      energy:
+        input.energy !== undefined
+          ? normalizeScaleRating(input.energy)
+          : existing?.energy,
+      valence:
+        input.valence !== undefined
+          ? normalizeScaleRating(input.valence)
+          : existing?.valence,
+      pace: "pace" in input ? input.pace : existing?.pace,
+      vocalStyle:
+        "vocalStyle" in input ? input.vocalStyle : existing?.vocalStyle,
+      label: "label" in input ? input.label?.trim() || undefined : existing?.label,
+      origin:
+        "origin" in input ? input.origin?.trim() || undefined : existing?.origin,
+      producers:
+        "producers" in input
+          ? normalizeStringList(input.producers)
+          : existing?.producers,
+      influences:
+        "influences" in input
+          ? normalizeStringList(input.influences)
+          : existing?.influences,
+      moods:
+        "moods" in input
+          ? (() => {
+              const m = normalizeTags(input.moods ?? []);
+              return m.length > 0 ? m : undefined;
+            })()
+          : existing?.moods,
+      textures:
+        "textures" in input
+          ? (() => {
+              const t = normalizeTags(input.textures ?? []);
+              return t.length > 0 ? t : undefined;
+            })()
+          : existing?.textures,
+      themes:
+        "themes" in input
+          ? (() => {
+              const th = normalizeTags(input.themes ?? []);
+              return th.length > 0 ? th : undefined;
+            })()
+          : existing?.themes,
       trackCount: input.trackCount ?? existing?.trackCount,
       durationSeconds: input.durationSeconds ?? existing?.durationSeconds,
       linkStatus: hasYt
@@ -1226,6 +1325,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const queue = buildRotationQueue(playableIds, pl.rotationMode, statsMap, {
       startAlbumId: chosenStart,
       albumTiers: pl.albumTiers,
+      albumRoles: pl.albumRoles,
+      albumAxes: pl.albumAxes,
+      albumsById: albumMap,
     });
     if (queue.length === 0) return;
 
@@ -1256,6 +1358,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const statsMap = getStatsMapFromState(state);
     const queue = buildRotationQueue(playableIds, mode, statsMap, {
       startAlbumId,
+      albumsById: albumMap,
     });
     if (queue.length === 0) return;
 

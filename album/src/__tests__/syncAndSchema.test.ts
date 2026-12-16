@@ -25,6 +25,7 @@ albums:
     youtubePlaylistId: "OLAK5uy_example12345"
     tags: ["Ambient Techno", "90s", "ambient_techno"]
     label: "Apollo"
+    pressingCountry: "Belgium"
 playlists:
   - name: "Late Night"
     description: "Headphone ambient"
@@ -40,13 +41,17 @@ playlists:
     expect(parsed.document.albums).toHaveLength(1);
     expect(parsed.document.albums[0].id).toBe("yt:OLAK5uy_example12345");
     expect(parsed.document.albums[0].tags).toEqual(["ambient-techno", "90s"]);
-    expect(parsed.document.albums[0].extra).toEqual({ label: "Apollo" });
+    expect(parsed.document.albums[0].label).toBe("Apollo");
+    expect(parsed.document.albums[0].extra).toEqual({
+      pressingCountry: "Belgium",
+    });
     expect(parsed.document.playlists[0].extra).toEqual({
       curatorNote: "Keep forever",
     });
 
     const roundTripped = serializeLibrary(parsed.document, "yaml");
     expect(roundTripped).toContain("label: Apollo");
+    expect(roundTripped).toContain("pressingCountry: Belgium");
     expect(roundTripped).toContain("curatorNote: Keep forever");
   });
 
