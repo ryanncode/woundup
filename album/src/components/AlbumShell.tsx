@@ -5,11 +5,13 @@ import {
   AlertTriangle,
   Download,
   FileText,
+  FolderSync,
+  HardDrive,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
-  Upload,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -152,10 +154,6 @@ export function AlbumShell({
         historyCount={store.history.length}
         activeView={store.activeView}
         selectedPlaylistId={store.selectedPlaylistId}
-        linkedFileName={store.syncMeta.linkedFileName}
-        diskNeedsReconnect={store.diskNeedsReconnect}
-        diskModifiedExternally={store.diskModifiedExternally}
-        isOnline={store.isOnline}
         mobileOpen={mobileSidebarOpen}
         collapsed={store.settings.sidebarCollapsed}
         width={store.settings.sidebarWidth}
@@ -174,8 +172,6 @@ export function AlbumShell({
         onDeleteSavedQuery={store.deleteSavedTagQuery}
         onOpenNewPlaylist={openNewPlaylist}
         onOpenQuickAdd={openNewAlbum}
-        onOpenMarkdownImport={() => setMarkdownModalOpen(true)}
-        onOpenDataSync={() => openSyncModal("disk")}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -261,20 +257,53 @@ export function AlbumShell({
 
             <button
               type="button"
-              onClick={() => openSyncModal("import")}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 font-bold uppercase"
+              onClick={() => openSyncModal("disk")}
+              title={
+                store.syncMeta.linkedFileName
+                  ? `Linked: ${store.syncMeta.linkedFileName}`
+                  : "Local data, sync & settings"
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
+                store.diskModifiedExternally || store.diskNeedsReconnect
+                  ? "bg-amber-950/60 hover:bg-amber-900/60 border-amber-600/80 text-amber-200"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+              }`}
             >
-              <Upload size={12} />
-              <span className="hidden sm:inline">Sync / YAML</span>
+              {store.diskModifiedExternally ? (
+                <AlertTriangle size={12} className="text-amber-400 shrink-0" />
+              ) : store.syncMeta.linkedFileName ? (
+                <FolderSync size={12} className="text-teal-400 shrink-0" />
+              ) : (
+                <HardDrive size={12} className="text-slate-400 shrink-0" />
+              )}
+              <span className="hidden sm:inline max-w-44 truncate">
+                {store.diskModifiedExternally
+                  ? "Disk File Updated!"
+                  : store.diskNeedsReconnect
+                    ? "Reconnect File"
+                    : store.syncMeta.linkedFileName
+                      ? store.syncMeta.linkedFileName
+                      : "Data, Sync & Settings"}
+              </span>
+              <span className="text-[9px] text-teal-400">
+                {store.syncMeta.linkedFileName ? "Sync" : "Local"}
+              </span>
             </button>
           </div>
         </header>
 
         {/* Sync Notices / External Disk Alerts */}
-        {(store.diskModifiedExternally ||
+        {(!store.isOnline ||
+          store.diskModifiedExternally ||
           store.diskNeedsReconnect ||
           store.syncNotice) && (
           <div className="px-4 pt-3 space-y-2 font-mono">
+            {!store.isOnline && (
+              <div className="px-3 py-2 rounded bg-amber-950/60 border border-amber-700/50 flex items-center gap-2 text-xs text-amber-300">
+                <WifiOff size={14} className="shrink-0" />
+                <span>Offline — library ready locally, YouTube streaming paused</span>
+              </div>
+            )}
             {store.diskModifiedExternally && (
               <div className="px-3 py-2 rounded bg-amber-950/70 border border-amber-600/80 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
                 <span className="flex items-center gap-2">
@@ -342,6 +371,7 @@ export function AlbumShell({
           rotationQueue={store.rotationQueue}
           albums={store.albums}
           isPlaying={store.isPlaying}
+          playbackNonce={store.playbackNonce}
           currentTrackIndex={store.currentTrackIndex}
           totalTracks={store.totalTracks}
           currentTimeSeconds={store.currentTimeSeconds}
@@ -384,6 +414,11 @@ export function AlbumShell({
             />
           ) : (
             <PlaylistView
+              key={
+                store.activeView === "playlist"
+                  ? `pl:${store.selectedPlaylistId ?? "none"}`
+                  : store.activeView
+              }
               activeView={store.activeView}
               playlist={selectedPlaylist}
               albums={store.albums}

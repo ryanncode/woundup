@@ -119,6 +119,7 @@ interface AlbumStoreState {
   currentTimeSeconds: number;
   trackDurationSeconds: number;
   activeSessionEventId: string | null;
+  playbackNonce: number;
   playerError: string | null;
   consecutiveErrorSkips: number;
   rapidEndStreak: number;
@@ -232,13 +233,21 @@ interface AlbumStoreState {
   deleteSavedTagQuery: (queryId: string) => Promise<void>;
 
   // Rotation & Player
-  startPlaylistRotation: (playlistId: string, startAlbumId?: string) => void;
+  startPlaylistRotation: (
+    playlistId: string,
+    startAlbumId?: string,
+    subsetAlbumIds?: string[],
+  ) => void;
   startCustomRotation: (
     albumIds: string[],
     startAlbumId?: string,
     mode?: RotationMode,
   ) => void;
-  playAlbumFromContext: (albumId: string, playlistId?: string | null) => void;
+  playAlbumFromContext: (
+    albumId: string,
+    playlistId?: string | null,
+    subsetAlbumIds?: string[],
+  ) => void;
   queueAlbumNext: (albumId: string) => void;
   stepRotation: (
     direction: "next" | "prev",
@@ -391,6 +400,7 @@ async function beginPlaybackSession(
     totalTracks: 0,
     trackDurationSeconds: 0,
     activeSessionEventId: newEvent.id,
+    playbackNonce: state.playbackNonce + 1,
     playerError: null,
     history: nextHistory,
   });
@@ -425,16 +435,20 @@ function applyAlbumRemoval(
   const playlists = candidatePlaylists.map((pl) => {
     if (!pl.albumIds.some((id) => removedIdSet.has(id))) return pl;
     const nextTiers = pl.albumTiers ? { ...pl.albumTiers } : undefined;
-    if (nextTiers) {
-      for (const removedId of removedIdSet) {
-        delete nextTiers[removedId];
-      }
+    const nextSections = pl.albumSections ? { ...pl.albumSections } : undefined;
+    for (const removedId of removedIdSet) {
+      if (nextTiers) delete nextTiers[removedId];
+      if (nextSections) delete nextSections[removedId];
     }
     const updated: GenrePlaylist = {
       ...pl,
       albumIds: pl.albumIds.filter((id) => !removedIdSet.has(id)),
       albumTiers:
         nextTiers && Object.keys(nextTiers).length > 0 ? nextTiers : undefined,
+      albumSections:
+        nextSections && Object.keys(nextSections).length > 0
+          ? nextSections
+          : undefined,
       cursorAlbumId:
         pl.cursorAlbumId && removedIdSet.has(pl.cursorAlbumId)
           ? undefined
@@ -496,6 +510,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   currentTimeSeconds: 0,
   trackDurationSeconds: 0,
   activeSessionEventId: null,
+  playbackNonce: 0,
   playerError: null,
   consecutiveErrorSkips: 0,
   rapidEndStreak: 0,
@@ -701,11 +716,17 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     if (!pl) return;
     const nextTiers = pl.albumTiers ? { ...pl.albumTiers } : undefined;
     if (nextTiers) delete nextTiers[albumId];
+    const nextSections = pl.albumSections ? { ...pl.albumSections } : undefined;
+    if (nextSections) delete nextSections[albumId];
     const updated: GenrePlaylist = {
       ...pl,
       albumIds: pl.albumIds.filter((id) => id !== albumId),
       albumTiers:
         nextTiers && Object.keys(nextTiers).length > 0 ? nextTiers : undefined,
+      albumSections:
+        nextSections && Object.keys(nextSections).length > 0
+          ? nextSections
+          : undefined,
       cursorAlbumId:
         pl.cursorAlbumId === albumId ? undefined : pl.cursorAlbumId,
       updatedAt: new Date().toISOString(),
@@ -940,10 +961,22 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       if (nextTiers && Object.keys(nextTiers).length === 0) {
         nextTiers = undefined;
       }
+      let nextSections = pl.albumSections ? { ...pl.albumSections } : undefined;
+      if (nextSections && nextSections[albumId]) {
+        const secs = nextSections[albumId];
+        delete nextSections[albumId];
+        nextSections[targetId] = Array.from(
+          new Set([...(nextSections[targetId] ?? []), ...secs]),
+        );
+      }
+      if (nextSections && Object.keys(nextSections).length === 0) {
+        nextSections = undefined;
+      }
       const updatedPl: GenrePlaylist = {
         ...pl,
         albumIds: remappedIds,
         albumTiers: nextTiers,
+        albumSections: nextSections,
         cursorAlbumId:
           pl.cursorAlbumId === albumId ? targetId : pl.cursorAlbumId,
         updatedAt: new Date().toISOString(),
@@ -1161,19 +1194,23 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     scheduleAutoDiskSync(get, "library");
   },
 
-  startPlaylistRotation: (playlistId, startAlbumId) => {
+  startPlaylistRotation: (playlistId, startAlbumId, subsetAlbumIds) => {
     const state = get();
     const pl = state.playlists.find((p) => p.id === playlistId);
     if (!pl || pl.albumIds.length === 0) return;
+    const allowedSet = subsetAlbumIds ? new Set(subsetAlbumIds) : null;
     const albumMap = new Map(state.albums.map((a) => [a.id, a]));
     const playableIds = pl.albumIds.filter((id) => {
+      if (allowedSet && !allowedSet.has(id)) return false;
       const alb = albumMap.get(id);
       return alb ? isAlbumPlayable(alb) : false;
     });
 
     if (playableIds.length === 0) {
       set({
-        syncNotice: `No linked YouTube albums in "${pl.name}" yet. Paste URLs on any card to start playing.`,
+        syncNotice: allowedSet
+          ? `No linked YouTube albums match your active filter in "${pl.name}".`
+          : `No linked YouTube albums in "${pl.name}" yet. Paste URLs on any card to start playing.`,
       });
       return;
     }
@@ -1232,7 +1269,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     void beginPlaybackSession(get, set, queue[0], null);
   },
 
-  playAlbumFromContext: (albumId, playlistId) => {
+  playAlbumFromContext: (albumId, playlistId, subsetAlbumIds) => {
     const state = get();
     const album = state.albums.find((a) => a.id === albumId);
     if (!album || !isAlbumPlayable(album)) {
@@ -1244,7 +1281,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       return;
     }
     if (playlistId) {
-      get().startPlaylistRotation(playlistId, albumId);
+      get().startPlaylistRotation(playlistId, albumId, subsetAlbumIds);
       return;
     }
     clearAutoSkipTimer();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
   Check,
@@ -15,20 +15,33 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
+  Search,
   Shuffle,
+  SlidersHorizontal,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
+  EMPTY_PLAYLIST_ALBUM_FILTER,
+  collectPlaylistSectionFacets,
   collectTagFacets,
+  countActivePlaylistAlbumFilters,
   filterAlbums,
+  filterPlaylistAlbums,
   getOrphanedAlbums,
+  toggleFilterValue,
   type AlbumPlaybackStats,
+  type PlaylistAlbumFilterCriteria,
+  type PlaylistAlbumPlayability,
 } from "../rotation/filter";
+import { stepLiveReorder, type RowBox } from "../rotation/dragReorder";
 import type { ActiveView, TagFilterState } from "../store/useAlbumStore";
 import {
   isAlbumPlayable,
   sanitizeHttpUrl,
+  type AlbumKind,
   type AlbumRecord,
   type GenrePlaylist,
   type RotationMode,
@@ -37,13 +50,26 @@ import {
 } from "../types/schema";
 import { buildMissingUrlsPrompt } from "../sync/promptContext";
 import { AlbumCard } from "./AlbumCard";
+import { MarkdownProse } from "./MarkdownProse";
 import { TagFilterBar } from "./TagFilterBar";
 import {
+  KIND_LABELS,
   ROTATION_MODE_META,
   SEASON_LABELS,
   TIER_META,
   TIME_SLOT_LABELS,
 } from "./shared";
+
+const PLAYLIST_PLAYABILITY_OPTIONS: Array<{
+  value: PlaylistAlbumPlayability;
+  label: string;
+}> = [
+  { value: "all", label: "All" },
+  { value: "playable", label: "Playable" },
+  { value: "unlinked", label: "Needs URL" },
+  { value: "idle", label: "Idle" },
+  { value: "never-played", label: "Unplayed" },
+];
 
 interface PlaylistViewProps {
   activeView: Exclude<ActiveView, "history">;
@@ -61,9 +87,17 @@ interface PlaylistViewProps {
   onEditPlaylist: (playlist: GenrePlaylist) => void;
   onDeletePlaylist?: (playlist: GenrePlaylist) => void;
   onCleanOrphanedAlbums: () => Promise<number>;
-  onStartPlaylistRotation: (playlistId: string, startAlbumId?: string) => void;
+  onStartPlaylistRotation: (
+    playlistId: string,
+    startAlbumId?: string,
+    subsetAlbumIds?: string[],
+  ) => void;
   onStartCustomRotation: (albumIds: string[], mode?: RotationMode) => void;
-  onPlayAlbum: (albumId: string, playlistId?: string | null) => void;
+  onPlayAlbum: (
+    albumId: string,
+    playlistId?: string | null,
+    subsetAlbumIds?: string[],
+  ) => void;
   onQueueNext: (albumId: string) => void;
   onEditAlbum: (album: AlbumRecord) => void;
   onLinkYouTubeUrl: (
@@ -144,10 +178,163 @@ export function PlaylistView({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [showAddExisting, setShowAddExisting] = useState(false);
   const [onlyUnlinked, setOnlyUnlinked] = useState(false);
+  const [playlistFiltersOpen, setPlaylistFiltersOpen] = useState(false);
+  const [playlistAlbumFilter, setPlaylistAlbumFilter] =
+    useState<PlaylistAlbumFilterCriteria>(EMPTY_PLAYLIST_ALBUM_FILTER);
   const [showRefLinks, setShowRefLinks] = useState(false);
   const [copiedMissing, setCopiedMissing] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [confirmClean, setConfirmClean] = useState(false);
+  const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
+  const [dragSession, setDragSession] = useState<{
+    playlistId: string;
+    albumId: string;
+    startIndex: number;
+    orderedIds: string[];
+  } | null>(null);
+
+  const rowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragSessionRef = useRef<typeof dragSession>(null);
+  const suppressRowClickRef = useRef(false);
+  const suppressTimerRef = useRef<number | null>(null);
+  const onMovePlaylistAlbumRef = useRef(onMovePlaylistAlbum);
+
+  useEffect(() => {
+    onMovePlaylistAlbumRef.current = onMovePlaylistAlbum;
+  });
+
+  useEffect(() => {
+    return () => {
+      if (suppressTimerRef.current !== null) {
+        window.clearTimeout(suppressTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isPointerDragging = dragSession !== null;
+  useEffect(() => {
+    if (!isPointerDragging) return;
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+
+      if (ev.clientY < 64) {
+        window.scrollBy(0, -14);
+      } else if (ev.clientY > window.innerHeight - 64) {
+        window.scrollBy(0, 14);
+      }
+
+      const rectsById = new Map<string, RowBox>();
+      for (const id of session.orderedIds) {
+        const el = rowElementsRef.current.get(id);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          rectsById.set(id, { top: r.top, bottom: r.bottom, height: r.height });
+        }
+      }
+
+      const nextOrderedIds = stepLiveReorder(
+        session.orderedIds,
+        session.albumId,
+        ev.clientY,
+        rectsById,
+      );
+      const changed = nextOrderedIds.some(
+        (id, i) => id !== session.orderedIds[i],
+      );
+      if (!changed) return;
+
+      const updated = { ...session, orderedIds: nextOrderedIds };
+      dragSessionRef.current = updated;
+      setDragSession(updated);
+    };
+
+    const scheduleClearClickSuppression = () => {
+      suppressRowClickRef.current = true;
+      if (suppressTimerRef.current !== null) {
+        window.clearTimeout(suppressTimerRef.current);
+      }
+      suppressTimerRef.current = window.setTimeout(() => {
+        suppressRowClickRef.current = false;
+        suppressTimerRef.current = null;
+      }, 180);
+    };
+
+    const handlePointerUp = () => {
+      const session = dragSessionRef.current;
+      dragSessionRef.current = null;
+      scheduleClearClickSuppression();
+      setDragSession(null);
+      if (!session) return;
+      const finalIndex = session.orderedIds.indexOf(session.albumId);
+      if (finalIndex !== -1 && finalIndex !== session.startIndex) {
+        onMovePlaylistAlbumRef.current(
+          session.playlistId,
+          session.startIndex,
+          finalIndex,
+        );
+      }
+    };
+
+    const handleCancel = () => {
+      dragSessionRef.current = null;
+      scheduleClearClickSuppression();
+      setDragSession(null);
+    };
+
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        handleCancel();
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handleCancel);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handleCancel);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isPointerDragging]);
+
+  function startPointerDrag(
+    e: React.PointerEvent<HTMLButtonElement>,
+    playlistId: string,
+    albumId: string,
+    startIndex: number,
+    albumIds: string[],
+  ) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (suppressTimerRef.current !== null) {
+      window.clearTimeout(suppressTimerRef.current);
+      suppressTimerRef.current = null;
+    }
+    suppressRowClickRef.current = true;
+    const initialSession = {
+      playlistId,
+      albumId,
+      startIndex,
+      orderedIds: [...albumIds],
+    };
+    dragSessionRef.current = initialSession;
+    setDragSession(initialSession);
+  }
+
+  const selectionScope =
+    activeView === "playlist" && playlist ? `pl:${playlist.id}` : activeView;
+  function toggleSelectedAlbum(albumId: string) {
+    if (dragSessionRef.current || suppressRowClickRef.current) {
+      return;
+    }
+    const key = `${selectionScope}::${albumId}`;
+    setSelectedItemKey((prev) => (prev === key ? null : key));
+  }
 
   const orphanedAlbums = useMemo(
     () => getOrphanedAlbums(albums, playlists),
@@ -171,11 +358,45 @@ export function PlaylistView({
       .filter((a): a is AlbumRecord => Boolean(a));
   }, [activeView, playlist, albumMap]);
 
+  const playlistSectionFacets = useMemo(
+    () =>
+      activeView === "playlist" && playlist
+        ? collectPlaylistSectionFacets(playlist, albums)
+        : [],
+    [activeView, playlist, albums],
+  );
+
+  const playlistTagFacets = useMemo(
+    () =>
+      activeView === "playlist" ? collectTagFacets(playlistRawAlbums, []) : [],
+    [activeView, playlistRawAlbums],
+  );
+
+  const playlistKinds = useMemo(() => {
+    const present = new Set<AlbumKind>();
+    for (const alb of playlistRawAlbums) {
+      present.add(alb.kind ?? "album");
+    }
+    return Array.from(present);
+  }, [playlistRawAlbums]);
+
+  const activePlaylistFilterCount =
+    countActivePlaylistAlbumFilters(playlistAlbumFilter);
+  const isPlaylistFiltered =
+    activeView === "playlist" && activePlaylistFilterCount > 0;
+
+  function resetPlaylistAlbumFilters() {
+    setPlaylistAlbumFilter(EMPTY_PLAYLIST_ALBUM_FILTER);
+  }
+
   const displayedAlbums = useMemo(() => {
     if (activeView === "playlist" && playlist) {
-      return onlyUnlinked
-        ? playlistRawAlbums.filter((a) => !isAlbumPlayable(a))
-        : playlistRawAlbums;
+      return filterPlaylistAlbums(
+        playlist,
+        playlistRawAlbums,
+        playlistAlbumFilter,
+        statsMap,
+      );
     }
 
     const filtered = filterAlbums(
@@ -207,6 +428,7 @@ export function PlaylistView({
     activeView,
     playlist,
     playlistRawAlbums,
+    playlistAlbumFilter,
     onlyUnlinked,
     albums,
     tagFilter,
@@ -293,10 +515,10 @@ export function PlaylistView({
     );
   }
 
-  const playableCount =
-    activeView === "playlist" && playlist
-      ? playlistRawAlbums.filter(isAlbumPlayable).length
-      : displayedAlbums.filter(isAlbumPlayable).length;
+  const playableCount = displayedAlbums.filter(isAlbumPlayable).length;
+  const filteredSubsetIds = isPlaylistFiltered
+    ? displayedAlbums.map((a) => a.id)
+    : undefined;
 
   return (
     <div className="space-y-5 font-mono">
@@ -341,18 +563,21 @@ export function PlaylistView({
 
               {playlist.description ? (
                 <div className="max-w-3xl">
-                  <p
-                    className={`text-xs text-slate-300 leading-relaxed whitespace-pre-line ${
-                      descExpanded ? "" : "line-clamp-4"
-                    }`}
+                  <div
+                    className={
+                      descExpanded
+                        ? ""
+                        : "max-h-28 overflow-hidden relative after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-6 after:bg-gradient-to-t after:from-slate-900/95 after:to-transparent"
+                    }
                   >
-                    {playlist.description}
-                  </p>
-                  {playlist.description.length > 260 && (
+                    <MarkdownProse content={playlist.description} />
+                  </div>
+                  {(playlist.description.length > 220 ||
+                    playlist.description.split("\n").length > 4) && (
                     <button
                       type="button"
                       onClick={() => setDescExpanded((v) => !v)}
-                      className="mt-1 text-[11px] text-teal-400 hover:underline"
+                      className="mt-1.5 text-xs font-mono text-teal-400 hover:underline"
                     >
                       {descExpanded ? "Show less" : "Read full vibe notes"}
                     </button>
@@ -386,11 +611,21 @@ export function PlaylistView({
               <button
                 type="button"
                 disabled={playableCount === 0}
-                onClick={() => onStartPlaylistRotation(playlist.id)}
+                onClick={() =>
+                  onStartPlaylistRotation(
+                    playlist.id,
+                    undefined,
+                    filteredSubsetIds,
+                  )
+                }
                 className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400 shadow-sm"
               >
                 <Play size={14} fill="currentColor" />
-                {playlist.cursorAlbumId ? "Resume Rotation" : "Start Rotation"}
+                {isPlaylistFiltered
+                  ? `Rotate Filtered (${playableCount})`
+                  : playlist.cursorAlbumId
+                    ? "Resume Rotation"
+                    : "Start Rotation"}
               </button>
 
               {unaddedAlbumsForPlaylist.length > 0 && (
@@ -431,12 +666,43 @@ export function PlaylistView({
                 ))}
               </select>
 
+              <button
+                type="button"
+                onClick={() => setPlaylistFiltersOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
+                  playlistFiltersOpen || isPlaylistFiltered
+                    ? "bg-slate-800 border-teal-500/60 text-teal-300"
+                    : "bg-slate-950 border-slate-700 text-slate-300 hover:text-white"
+                }`}
+              >
+                <SlidersHorizontal size={12} />
+                Filter Part
+                {isPlaylistFiltered ? ` (${activePlaylistFilterCount})` : ""}
+              </button>
+
+              {isPlaylistFiltered && (
+                <button
+                  type="button"
+                  onClick={resetPlaylistAlbumFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[11px] font-bold uppercase text-teal-200"
+                >
+                  <RotateCcw size={11} />
+                  Full Playlist ({playlistRawAlbums.length})
+                </button>
+              )}
+
               {unlinkedInView.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setOnlyUnlinked((v) => !v)}
+                  onClick={() =>
+                    setPlaylistAlbumFilter((prev) => ({
+                      ...prev,
+                      playability:
+                        prev.playability === "unlinked" ? "all" : "unlinked",
+                    }))
+                  }
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-bold uppercase ${
-                    onlyUnlinked
+                    playlistAlbumFilter.playability === "unlinked"
                       ? "bg-amber-950 border-amber-500 text-amber-200"
                       : "bg-slate-950 border-slate-700 text-amber-300 hover:border-amber-500/60"
                   }`}
@@ -530,6 +796,257 @@ export function PlaylistView({
               </button>
             </div>
           </div>
+
+          {playlistFiltersOpen && (
+            <div className="p-4 rounded bg-slate-950/90 border border-slate-800 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-52">
+                  <Search
+                    size={13}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+                  />
+                  <input
+                    type="text"
+                    value={playlistAlbumFilter.searchText}
+                    onChange={(e) =>
+                      setPlaylistAlbumFilter((prev) => ({
+                        ...prev,
+                        searchText: e.target.value,
+                      }))
+                    }
+                    placeholder="Filter albums, artists, notes, or subsections..."
+                    className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded pl-8 pr-7 py-1.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none"
+                  />
+                  {playlistAlbumFilter.searchText && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPlaylistAlbumFilter((prev) => ({
+                          ...prev,
+                          searchText: "",
+                        }))
+                      }
+                      aria-label="Clear album search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={resetPlaylistAlbumFilters}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-[11px] font-bold uppercase transition-colors ${
+                    !isPlaylistFiltered
+                      ? "bg-teal-950/80 border-teal-500 text-teal-200"
+                      : "bg-slate-900 border-slate-700 text-slate-300 hover:border-teal-500/60"
+                  }`}
+                >
+                  <RotateCcw size={11} />
+                  Full Playlist ({playlistRawAlbums.length})
+                </button>
+              </div>
+
+              {playlistSectionFacets.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                    Subsections ({playlistSectionFacets.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {playlistSectionFacets.map((sec) => {
+                      const active = playlistAlbumFilter.sections.includes(
+                        sec.section,
+                      );
+                      return (
+                        <button
+                          key={sec.section}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistAlbumFilter((prev) => ({
+                              ...prev,
+                              sections: toggleFilterValue(
+                                prev.sections,
+                                sec.section,
+                              ),
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600"
+                          }`}
+                        >
+                          § {sec.section} ({sec.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-4">
+                <div className="space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                    Status
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {PLAYLIST_PLAYABILITY_OPTIONS.map((opt) => {
+                      const active =
+                        playlistAlbumFilter.playability === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistAlbumFilter((prev) => ({
+                              ...prev,
+                              playability: opt.value,
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded border text-[11px] transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                    Rotation Tier
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(Object.keys(TIER_META) as RotationTier[]).map((tier) => {
+                      const active = playlistAlbumFilter.tiers.includes(tier);
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistAlbumFilter((prev) => ({
+                              ...prev,
+                              tiers: toggleFilterValue(prev.tiers, tier),
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded border text-[11px] transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {TIER_META[tier].label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {playlistKinds.length > 1 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                      Type
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {playlistKinds.map((kind) => {
+                        const active = playlistAlbumFilter.kinds.includes(kind);
+                        return (
+                          <button
+                            key={kind}
+                            type="button"
+                            onClick={() =>
+                              setPlaylistAlbumFilter((prev) => ({
+                                ...prev,
+                                kinds: toggleFilterValue(prev.kinds, kind),
+                              }))
+                            }
+                            className={`px-2 py-0.5 rounded border text-[11px] transition-colors ${
+                              active
+                                ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {KIND_LABELS[kind]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {playlistTagFacets.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                      Tags ({playlistTagFacets.length})
+                    </span>
+                    {playlistAlbumFilter.tags.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPlaylistAlbumFilter((prev) => ({
+                            ...prev,
+                            tagMatchMode:
+                              prev.tagMatchMode === "all" ? "any" : "all",
+                          }))
+                        }
+                        className="text-[10px] px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-teal-300 uppercase font-bold"
+                      >
+                        Match: {playlistAlbumFilter.tagMatchMode}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                    {playlistTagFacets.map((f) => {
+                      const active = playlistAlbumFilter.tags.includes(f.tag);
+                      return (
+                        <button
+                          key={f.tag}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistAlbumFilter((prev) => ({
+                              ...prev,
+                              tags: toggleFilterValue(prev.tags, f.tag),
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded border text-[11px] transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          #{f.tag} ({f.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isPlaylistFiltered && (
+            <div className="px-3.5 py-2 rounded bg-teal-950/35 border border-teal-700/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-teal-200">
+                Rotation filtered to <strong>{displayedAlbums.length}</strong>{" "}
+                of {playlistRawAlbums.length} albums ({playableCount} playable)
+              </span>
+              <button
+                type="button"
+                onClick={resetPlaylistAlbumFilters}
+                className="inline-flex items-center gap-1 font-bold uppercase text-teal-300 hover:text-white underline underline-offset-2"
+              >
+                <RotateCcw size={11} />
+                Show Full Playlist
+              </button>
+            </div>
+          )}
 
           {showRefLinks &&
             playlist.referenceLinks &&
@@ -739,32 +1256,63 @@ export function PlaylistView({
       {displayedAlbums.length === 0 ? (
         <div className="bg-slate-900/60 border border-dashed border-slate-800 rounded p-8 text-center text-xs text-slate-400 space-y-3">
           <p>
-            {onlyUnlinked
-              ? "Every album in this view already has a YouTube link."
-              : activeView === "playlist"
-                ? "This playlist has no albums yet. Add albums or pick from your catalog."
-                : "No albums match the current filters."}
+            {isPlaylistFiltered
+              ? "No albums in this playlist match the active filters."
+              : onlyUnlinked
+                ? "Every album in this view already has a YouTube link."
+                : activeView === "playlist"
+                  ? "This playlist has no albums yet. Add albums or pick from your catalog."
+                  : "No albums match the current filters."}
           </p>
-          {activeView === "playlist" && !onlyUnlinked && (
+          {isPlaylistFiltered ? (
             <button
               type="button"
-              onClick={onOpenQuickAdd}
+              onClick={resetPlaylistAlbumFilters}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
             >
-              <Plus size={13} />
-              Add YouTube Album
+              <RotateCcw size={13} />
+              Show Full Playlist ({playlistRawAlbums.length})
             </button>
+          ) : (
+            activeView === "playlist" &&
+            !onlyUnlinked && (
+              <button
+                type="button"
+                onClick={onOpenQuickAdd}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
+              >
+                <Plus size={13} />
+                Add YouTube Album
+              </button>
+            )
           )}
         </div>
       ) : viewMode === "list" ? (
-        <div className="space-y-2">
-          {displayedAlbums.map((album, idx) => {
+        <div className="space-y-1">
+          {(dragSession &&
+          playlist &&
+          activeView === "playlist" &&
+          dragSession.playlistId === playlist.id &&
+          !isPlaylistFiltered
+            ? dragSession.orderedIds
+                .map((id) => albumMap.get(id))
+                .filter((a): a is AlbumRecord => Boolean(a))
+            : displayedAlbums
+          ).map((album, idx) => {
             const actualIndex =
               playlist && activeView === "playlist"
-                ? playlist.albumIds.indexOf(album.id)
+                ? dragSession && dragSession.playlistId === playlist.id
+                  ? idx
+                  : playlist.albumIds.indexOf(album.id)
                 : idx;
             const currentTier =
               playlist?.albumTiers?.[album.id] ?? "medium";
+            const allowReorder =
+              activeView === "playlist" && !isPlaylistFiltered;
+            const itemKey = `${selectionScope}::${album.id}`;
+            const isDraggingRow =
+              dragSession?.playlistId === playlist?.id &&
+              dragSession?.albumId === album.id;
             return (
               <AlbumCard
                 key={album.id}
@@ -773,22 +1321,44 @@ export function PlaylistView({
                 viewMode="list"
                 isCurrent={currentAlbumId === album.id}
                 isPlaying={isPlaying && currentAlbumId === album.id}
-                orderIndex={
-                  activeView === "playlist" && !onlyUnlinked
-                    ? actualIndex
+                isSelected={selectedItemKey === itemKey}
+                isDragging={isDraggingRow}
+                onToggleSelect={() => toggleSelectedAlbum(album.id)}
+                rowRef={(el) => {
+                  if (el) {
+                    rowElementsRef.current.set(album.id, el);
+                  } else {
+                    rowElementsRef.current.delete(album.id);
+                  }
+                }}
+                onDragHandlePointerDown={
+                  allowReorder && playlist
+                    ? (e) =>
+                        startPointerDrag(
+                          e,
+                          playlist.id,
+                          album.id,
+                          playlist.albumIds.indexOf(album.id),
+                          playlist.albumIds,
+                        )
                     : undefined
                 }
+                orderIndex={allowReorder ? actualIndex : undefined}
                 totalInPlaylist={
-                  activeView === "playlist" && !onlyUnlinked
-                    ? playlist?.albumIds.length
-                    : undefined
+                  allowReorder ? playlist?.albumIds.length : undefined
                 }
                 tier={currentTier}
+                sections={
+                  activeView === "playlist"
+                    ? playlist?.albumSections?.[album.id]
+                    : undefined
+                }
                 showTierControl={activeView === "playlist" && Boolean(playlist)}
                 onPlay={() =>
                   onPlayAlbum(
                     album.id,
                     activeView === "playlist" ? playlist?.id : null,
+                    filteredSubsetIds,
                   )
                 }
                 onQueueNext={() => onQueueNext(album.id)}
@@ -804,9 +1374,27 @@ export function PlaylistView({
                         )
                     : undefined
                 }
-                onTagClick={(tag) => onCycleTag(tag, "includeAll")}
+                onTagClick={(tag) => {
+                  if (activeView === "playlist") {
+                    setPlaylistAlbumFilter((prev) => ({
+                      ...prev,
+                      tags: toggleFilterValue(prev.tags, tag),
+                    }));
+                  } else {
+                    onCycleTag(tag, "includeAll");
+                  }
+                }}
+                onSectionClick={
+                  activeView === "playlist"
+                    ? (sec) =>
+                        setPlaylistAlbumFilter((prev) => ({
+                          ...prev,
+                          sections: toggleFilterValue(prev.sections, sec),
+                        }))
+                    : undefined
+                }
                 onMoveUp={
-                  playlist && !onlyUnlinked
+                  playlist && allowReorder
                     ? () =>
                         onMovePlaylistAlbum(
                           playlist.id,
@@ -816,7 +1404,7 @@ export function PlaylistView({
                     : undefined
                 }
                 onMoveDown={
-                  playlist && !onlyUnlinked
+                  playlist && allowReorder
                     ? () =>
                         onMovePlaylistAlbum(
                           playlist.id,
@@ -826,13 +1414,13 @@ export function PlaylistView({
                     : undefined
                 }
                 onMoveTop={
-                  playlist && !onlyUnlinked
+                  playlist && allowReorder
                     ? () =>
                         onMovePlaylistAlbumEdge(playlist.id, album.id, "top")
                     : undefined
                 }
                 onMoveBottom={
-                  playlist && !onlyUnlinked
+                  playlist && allowReorder
                     ? () =>
                         onMovePlaylistAlbumEdge(
                           playlist.id,
@@ -846,19 +1434,17 @@ export function PlaylistView({
                     ? () => onRemoveFromPlaylist(playlist.id, album.id)
                     : undefined
                 }
-                draggable={
-                  activeView === "playlist" && !onlyUnlinked && Boolean(playlist)
-                }
+                draggable={allowReorder && Boolean(playlist)}
                 onDragStart={() => setDragIndex(actualIndex)}
                 onDragOver={(e) => {
-                  if (activeView === "playlist" && !onlyUnlinked) {
+                  if (allowReorder) {
                     e.preventDefault();
                   }
                 }}
                 onDrop={() => {
                   if (
                     playlist &&
-                    !onlyUnlinked &&
+                    allowReorder &&
                     dragIndex !== null &&
                     dragIndex !== actualIndex
                   ) {
@@ -879,6 +1465,9 @@ export function PlaylistView({
                 : idx;
             const currentTier =
               playlist?.albumTiers?.[album.id] ?? "medium";
+            const allowReorder =
+              activeView === "playlist" && !isPlaylistFiltered;
+            const itemKey = `${selectionScope}::${album.id}`;
             return (
               <AlbumCard
                 key={album.id}
@@ -887,17 +1476,18 @@ export function PlaylistView({
                 viewMode="grid"
                 isCurrent={currentAlbumId === album.id}
                 isPlaying={isPlaying && currentAlbumId === album.id}
-                orderIndex={
-                  activeView === "playlist" && !onlyUnlinked
-                    ? actualIndex
-                    : undefined
-                }
+                isSelected={selectedItemKey === itemKey}
+                onToggleSelect={() => toggleSelectedAlbum(album.id)}
+                orderIndex={allowReorder ? actualIndex : undefined}
                 totalInPlaylist={
-                  activeView === "playlist" && !onlyUnlinked
-                    ? playlist?.albumIds.length
-                    : undefined
+                  allowReorder ? playlist?.albumIds.length : undefined
                 }
                 tier={currentTier}
+                sections={
+                  activeView === "playlist"
+                    ? playlist?.albumSections?.[album.id]
+                    : undefined
+                }
                 showTierControl={
                   activeView === "playlist" &&
                   playlist?.rotationMode === "weighted-ab"
@@ -906,6 +1496,7 @@ export function PlaylistView({
                   onPlayAlbum(
                     album.id,
                     activeView === "playlist" ? playlist?.id : null,
+                    filteredSubsetIds,
                   )
                 }
                 onQueueNext={() => onQueueNext(album.id)}
@@ -921,9 +1512,27 @@ export function PlaylistView({
                         )
                     : undefined
                 }
-                onTagClick={(tag) => onCycleTag(tag, "includeAll")}
+                onTagClick={(tag) => {
+                  if (activeView === "playlist") {
+                    setPlaylistAlbumFilter((prev) => ({
+                      ...prev,
+                      tags: toggleFilterValue(prev.tags, tag),
+                    }));
+                  } else {
+                    onCycleTag(tag, "includeAll");
+                  }
+                }}
+                onSectionClick={
+                  activeView === "playlist"
+                    ? (sec) =>
+                        setPlaylistAlbumFilter((prev) => ({
+                          ...prev,
+                          sections: toggleFilterValue(prev.sections, sec),
+                        }))
+                    : undefined
+                }
                 onMoveUp={
-                  playlist && !onlyUnlinked
+                  playlist && allowReorder
                     ? () =>
                         onMovePlaylistAlbum(
                           playlist.id,
@@ -933,7 +1542,7 @@ export function PlaylistView({
                     : undefined
                 }
                 onMoveDown={
-                  playlist && !onlyUnlinked
+                  playlist && allowReorder
                     ? () =>
                         onMovePlaylistAlbum(
                           playlist.id,
@@ -947,19 +1556,17 @@ export function PlaylistView({
                     ? () => onRemoveFromPlaylist(playlist.id, album.id)
                     : undefined
                 }
-                draggable={
-                  activeView === "playlist" && !onlyUnlinked && Boolean(playlist)
-                }
+                draggable={allowReorder && Boolean(playlist)}
                 onDragStart={() => setDragIndex(actualIndex)}
                 onDragOver={(e) => {
-                  if (activeView === "playlist" && !onlyUnlinked) {
+                  if (allowReorder) {
                     e.preventDefault();
                   }
                 }}
                 onDrop={() => {
                   if (
                     playlist &&
-                    !onlyUnlinked &&
+                    allowReorder &&
                     dragIndex !== null &&
                     dragIndex !== actualIndex
                   ) {

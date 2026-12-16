@@ -261,6 +261,18 @@ export function mergeLibraries(
         }
       }
 
+      let mergedSections: Record<string, string[]> | undefined;
+      if (existing.albumSections || incPl.albumSections) {
+        const out: Record<string, string[]> = {};
+        for (const [albId, secs] of Object.entries(existing.albumSections ?? {})) {
+          out[albId] = [...secs];
+        }
+        for (const [albId, secs] of Object.entries(incPl.albumSections ?? {})) {
+          out[albId] = Array.from(new Set([...(out[albId] ?? []), ...secs]));
+        }
+        if (Object.keys(out).length > 0) mergedSections = out;
+      }
+
       playlistById.set(matchedId, {
         ...existing,
         ...incPl,
@@ -272,6 +284,7 @@ export function mergeLibraries(
           existing.albumTiers || incPl.albumTiers
             ? { ...(existing.albumTiers ?? {}), ...(incPl.albumTiers ?? {}) }
             : undefined,
+        albumSections: mergedSections,
         timeSlot: incPl.timeSlot ?? existing.timeSlot,
         season: incPl.season ?? existing.season,
         referenceLinks: mergedLinks.length > 0 ? mergedLinks : undefined,

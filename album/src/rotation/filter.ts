@@ -1,7 +1,13 @@
 import {
+  AlbumKind,
   AlbumRecord,
   GenrePlaylist,
   PlaybackEvent,
+  RotationMode,
+  RotationTier,
+  SeasonSlot,
+  TimeSlot,
+  isAlbumPlayable,
   normalizeTag,
 } from "../types/schema";
 
@@ -256,4 +262,285 @@ export function getPlaylistDeletionImpact(
   }
 
   return { exclusiveAlbums, sharedAlbums };
+}
+
+export type PlaylistPlayableStatus =
+  | "all"
+  | "has-playable"
+  | "needs-urls"
+  | "empty";
+
+export interface PlaylistFilterCriteria {
+  searchText: string;
+  timeSlots: TimeSlot[];
+  seasons: SeasonSlot[];
+  rotationModes: RotationMode[];
+  tags: string[];
+  tagMatchMode: "all" | "any";
+  playableStatus: PlaylistPlayableStatus;
+}
+
+export const EMPTY_PLAYLIST_FILTER: PlaylistFilterCriteria = {
+  searchText: "",
+  timeSlots: [],
+  seasons: [],
+  rotationModes: [],
+  tags: [],
+  tagMatchMode: "all",
+  playableStatus: "all",
+};
+
+export function countActivePlaylistFilters(
+  criteria: Partial<PlaylistFilterCriteria>,
+): number {
+  return (
+    (criteria.searchText?.trim() ? 1 : 0) +
+    (criteria.timeSlots?.length ?? 0) +
+    (criteria.seasons?.length ?? 0) +
+    (criteria.rotationModes?.length ?? 0) +
+    (criteria.tags?.length ?? 0) +
+    (criteria.playableStatus && criteria.playableStatus !== "all" ? 1 : 0)
+  );
+}
+
+export function collectPlaylistTagFacets(
+  playlists: GenrePlaylist[],
+): TagFacet[] {
+  const counts = new Map<string, number>();
+  for (const pl of playlists) {
+    const seenInPlaylist = new Set<string>();
+    for (const rawTag of pl.tags) {
+      const tag = normalizeTag(rawTag);
+      if (!tag || seenInPlaylist.has(tag)) continue;
+      seenInPlaylist.add(tag);
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  return Array.from(counts.entries())
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
+export function filterPlaylists(
+  playlists: GenrePlaylist[],
+  albums: AlbumRecord[],
+  criteria: Partial<PlaylistFilterCriteria>,
+): GenrePlaylist[] {
+  const albumMap = new Map(albums.map((a) => [a.id, a]));
+  const search = (criteria.searchText ?? "").trim().toLowerCase();
+  const timeSlots = new Set(criteria.timeSlots ?? []);
+  const seasons = new Set(criteria.seasons ?? []);
+  const rotationModes = new Set(criteria.rotationModes ?? []);
+  const tags = (criteria.tags ?? []).map(normalizeTag).filter(Boolean);
+  const tagMatchMode = criteria.tagMatchMode ?? "all";
+  const playableStatus = criteria.playableStatus ?? "all";
+
+  return playlists.filter((pl) => {
+    if (timeSlots.size > 0 && (!pl.timeSlot || !timeSlots.has(pl.timeSlot))) {
+      return false;
+    }
+
+    if (seasons.size > 0 && (!pl.season || !seasons.has(pl.season))) {
+      return false;
+    }
+
+    if (rotationModes.size > 0 && !rotationModes.has(pl.rotationMode)) {
+      return false;
+    }
+
+    if (tags.length > 0) {
+      const plTags = new Set(pl.tags.map(normalizeTag));
+      const matched =
+        tagMatchMode === "any"
+          ? tags.some((t) => plTags.has(t))
+          : tags.every((t) => plTags.has(t));
+      if (!matched) return false;
+    }
+
+    if (playableStatus !== "all") {
+      if (playableStatus === "empty" && pl.albumIds.length !== 0) {
+        return false;
+      }
+      if (playableStatus === "has-playable") {
+        const hasPlayable = pl.albumIds.some((id) => {
+          const alb = albumMap.get(id);
+          return alb ? isAlbumPlayable(alb) : false;
+        });
+        if (!hasPlayable) return false;
+      }
+      if (playableStatus === "needs-urls") {
+        const hasUnlinked = pl.albumIds.some((id) => {
+          const alb = albumMap.get(id);
+          return alb ? !isAlbumPlayable(alb) : false;
+        });
+        if (!hasUnlinked) return false;
+      }
+    }
+
+    if (search) {
+      const haystack = [
+        pl.name,
+        pl.description,
+        pl.tags.join(" "),
+        pl.timeSlot ?? "",
+        pl.season ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(search)) return false;
+    }
+
+    return true;
+  });
+}
+
+export type PlaylistAlbumPlayability =
+  | "all"
+  | "playable"
+  | "unlinked"
+  | "idle"
+  | "never-played";
+
+export interface PlaylistAlbumFilterCriteria {
+  searchText: string;
+  sections: string[];
+  tags: string[];
+  tagMatchMode: "all" | "any";
+  tiers: RotationTier[];
+  kinds: AlbumKind[];
+  playability: PlaylistAlbumPlayability;
+}
+
+export const EMPTY_PLAYLIST_ALBUM_FILTER: PlaylistAlbumFilterCriteria = {
+  searchText: "",
+  sections: [],
+  tags: [],
+  tagMatchMode: "all",
+  tiers: [],
+  kinds: [],
+  playability: "all",
+};
+
+export interface PlaylistSectionFacet {
+  section: string;
+  count: number;
+}
+
+export function toggleFilterValue<T>(list: readonly T[], item: T): T[] {
+  return list.includes(item)
+    ? list.filter((x) => x !== item)
+    : [...list, item];
+}
+
+export function countActivePlaylistAlbumFilters(
+  criteria: Partial<PlaylistAlbumFilterCriteria>,
+): number {
+  return (
+    (criteria.searchText?.trim() ? 1 : 0) +
+    (criteria.sections?.length ?? 0) +
+    (criteria.tags?.length ?? 0) +
+    (criteria.tiers?.length ?? 0) +
+    (criteria.kinds?.length ?? 0) +
+    (criteria.playability && criteria.playability !== "all" ? 1 : 0)
+  );
+}
+
+/** Collects playlist subsections in order of appearance along with album counts. */
+export function collectPlaylistSectionFacets(
+  playlist: GenrePlaylist,
+  albums: AlbumRecord[],
+): PlaylistSectionFacet[] {
+  const sectionsMap = playlist.albumSections;
+  if (!sectionsMap) return [];
+  const validIds = new Set(albums.map((a) => a.id));
+  const counts = new Map<string, number>();
+
+  for (const albumId of playlist.albumIds) {
+    if (!validIds.has(albumId)) continue;
+    for (const rawSection of sectionsMap[albumId] ?? []) {
+      const sec = rawSection.trim();
+      if (!sec) continue;
+      counts.set(sec, (counts.get(sec) ?? 0) + 1);
+    }
+  }
+
+  return Array.from(counts.entries()).map(([section, count]) => ({
+    section,
+    count,
+  }));
+}
+
+export function filterPlaylistAlbums(
+  playlist: GenrePlaylist,
+  playlistAlbums: AlbumRecord[],
+  criteria: Partial<PlaylistAlbumFilterCriteria>,
+  statsMap?: Map<string, AlbumPlaybackStats>,
+): AlbumRecord[] {
+  const search = (criteria.searchText ?? "").trim().toLowerCase();
+  const sections = new Set(criteria.sections ?? []);
+  const tags = (criteria.tags ?? []).map(normalizeTag).filter(Boolean);
+  const tagMatchMode = criteria.tagMatchMode ?? "all";
+  const tiers = new Set(criteria.tiers ?? []);
+  const kinds = new Set(criteria.kinds ?? []);
+  const playability = criteria.playability ?? "all";
+
+  return playlistAlbums.filter((album) => {
+    const albumSections = playlist.albumSections?.[album.id] ?? [];
+    if (
+      sections.size > 0 &&
+      !albumSections.some((sec) => sections.has(sec))
+    ) {
+      return false;
+    }
+
+    if (tags.length > 0) {
+      const albumTags = new Set(album.tags.map(normalizeTag));
+      const matched =
+        tagMatchMode === "any"
+          ? tags.some((t) => albumTags.has(t))
+          : tags.every((t) => albumTags.has(t));
+      if (!matched) return false;
+    }
+
+    if (tiers.size > 0) {
+      const tier = playlist.albumTiers?.[album.id] ?? "medium";
+      if (!tiers.has(tier)) return false;
+    }
+
+    if (kinds.size > 0) {
+      const kind: AlbumKind = album.kind ?? "album";
+      if (!kinds.has(kind)) return false;
+    }
+
+    if (playability !== "all") {
+      const playable = isAlbumPlayable(album);
+      if (playability === "playable" && !playable) return false;
+      if (playability === "unlinked" && playable) return false;
+      if (playability === "idle" && !(statsMap?.get(album.id)?.isDusty ?? true)) {
+        return false;
+      }
+      if (
+        playability === "never-played" &&
+        !(statsMap?.get(album.id)?.isNeverPlayed ?? true)
+      ) {
+        return false;
+      }
+    }
+
+    if (search) {
+      const haystack = [
+        album.title,
+        album.artist,
+        album.notes ?? "",
+        album.year ? String(album.year) : "",
+        album.tags.join(" "),
+        albumSections.join(" "),
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(search)) return false;
+    }
+
+    return true;
+  });
 }

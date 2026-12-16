@@ -28,6 +28,7 @@ import {
   describeYouTubeError,
   loadYouTubeIframeApi,
   type YTPlayerInstance,
+  type YTPlayerOptions,
 } from "../youtube/iframeApi";
 import { formatDuration } from "./shared";
 
@@ -39,6 +40,7 @@ interface PlayerDockProps {
   rotationQueue: string[];
   albums: AlbumRecord[];
   isPlaying: boolean;
+  playbackNonce: number;
   currentTrackIndex: number;
   totalTracks: number;
   currentTimeSeconds: number;
@@ -66,32 +68,55 @@ interface PlayerDockProps {
   onQuickStartContext?: () => void;
 }
 
-function loadAlbumSource(
-  player: YTPlayerInstance,
+function buildPlayerOptions(
   album: AlbumRecord,
-  startTrackIndex = 0,
-  startSeconds = 0,
-): boolean {
+  startTrackIndex: number,
+  startSeconds: number,
+  events: YTPlayerOptions["events"],
+): YTPlayerOptions | null {
+  const startSec = Math.max(0, Math.floor(startSeconds));
+  const startIdx = Math.max(0, Math.floor(startTrackIndex));
+
   if (
     album.youtubePlaylistId &&
     isValidYouTubePlaylistId(album.youtubePlaylistId)
   ) {
-    player.loadPlaylist({
-      list: album.youtubePlaylistId.trim(),
-      listType: "playlist",
-      index: startTrackIndex,
-      startSeconds: Math.floor(startSeconds),
-    });
-    return true;
+    return {
+      width: "100%",
+      height: "100%",
+      playerVars: {
+        autoplay: 1,
+        playsinline: 1,
+        rel: 0,
+        modestbranding: 1,
+        origin: window.location.origin,
+        listType: "playlist",
+        list: album.youtubePlaylistId.trim(),
+        ...(startIdx > 0 ? { index: startIdx } : {}),
+        ...(startSec > 0 ? { start: startSec } : {}),
+      },
+      events,
+    };
   }
+
   if (album.youtubeVideoId && isValidYouTubeVideoId(album.youtubeVideoId)) {
-    player.loadVideoById({
+    return {
+      width: "100%",
+      height: "100%",
       videoId: album.youtubeVideoId.trim(),
-      startSeconds: Math.floor(startSeconds),
-    });
-    return true;
+      playerVars: {
+        autoplay: 1,
+        playsinline: 1,
+        rel: 0,
+        modestbranding: 1,
+        origin: window.location.origin,
+        ...(startSec > 0 ? { start: startSec } : {}),
+      },
+      events,
+    };
   }
-  return false;
+
+  return null;
 }
 
 export function PlayerDock({
@@ -102,6 +127,7 @@ export function PlayerDock({
   rotationQueue,
   albums,
   isPlaying,
+  playbackNonce,
   currentTrackIndex,
   totalTracks,
   currentTimeSeconds,
@@ -122,11 +148,12 @@ export function PlayerDock({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const readyRef = useRef(false);
-  const loadedAlbumIdRef = useRef<string | null>(null);
   const verifiedRef = useRef<Set<string>>(new Set());
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [expandedVideo, setExpandedVideo] = useState(false);
+
+  const sessionKey = currentAlbum ? `${currentAlbum.id}::${playbackNonce}` : null;
 
   // Latest state/callback refs for YT.Player event handlers
   const callbacksRef = useRef({
@@ -158,96 +185,101 @@ export function PlayerDock({
     [albums],
   );
 
-  // Mount YouTube IFrame Player lazily on first album load
+  // Mount a fresh YouTube IFrame Player per playback session so switching playlists/albums never hits stale YT playlist queues
   useEffect(() => {
-    if (!currentAlbum || !isOnline) return;
-    if (playerRef.current || !hostRef.current) return;
+    if (!sessionKey || !isOnline) return;
+    const hostEl = hostRef.current;
+    const initialCb = callbacksRef.current;
+    const targetAlbum = initialCb.currentAlbum;
+    if (!hostEl || !targetAlbum) return;
 
-    let cancelled = false;
-    const targetAlbum = currentAlbum;
+    let disposed = false;
+    let localPlayer: YTPlayerInstance | null = null;
+
+    const options = buildPlayerOptions(
+      targetAlbum,
+      initialCb.resumeTrackIndex,
+      initialCb.resumeTimeSeconds,
+      {
+        onReady: (ev) => {
+          if (disposed) return;
+          readyRef.current = true;
+          try {
+            const state = ev.target.getPlayerState();
+            if (
+              state !== YTPlayerState.PLAYING &&
+              state !== YTPlayerState.BUFFERING
+            ) {
+              ev.target.playVideo();
+            }
+          } catch {
+            // ignore autoplay gesture restrictions
+          }
+        },
+        onStateChange: (ev) => {
+          if (disposed) return;
+          const cb = callbacksRef.current;
+          if (endTimerRef.current) {
+            clearTimeout(endTimerRef.current);
+            endTimerRef.current = null;
+          }
+
+          if (ev.data === YTPlayerState.PLAYING) {
+            cb.onPlayStateChange(true);
+            void cb.onPlayerError(null);
+            const activeAlb = cb.currentAlbum;
+            if (activeAlb && !verifiedRef.current.has(activeAlb.id)) {
+              verifiedRef.current.add(activeAlb.id);
+              void cb.onAlbumVerified(activeAlb.id);
+            }
+          } else if (ev.data === YTPlayerState.PAUSED) {
+            cb.onPlayStateChange(false);
+          } else if (ev.data === YTPlayerState.ENDED) {
+            const activeAlb = cb.currentAlbum;
+            if (!activeAlb) return;
+            const pl = ev.target.getPlaylist();
+            const idx = ev.target.getPlaylistIndex();
+            const isSingleVideo = !activeAlb.youtubePlaylistId;
+            const isLastTrackInPlaylist =
+              Boolean(pl && pl.length > 0 && idx >= pl.length - 1);
+
+            if (isSingleVideo || isLastTrackInPlaylist) {
+              // Small grace period so YouTube internal track transitions don't misfire
+              endTimerRef.current = setTimeout(() => {
+                if (disposed) return;
+                if (ev.target.getPlayerState() === YTPlayerState.ENDED) {
+                  void callbacksRef.current.onAlbumEnded();
+                }
+              }, 400);
+            }
+          }
+        },
+        onError: (ev) => {
+          if (disposed) return;
+          const msg = describeYouTubeError(ev.data);
+          void callbacksRef.current.onPlayerError(msg, ev.data);
+        },
+      },
+    );
+
+    if (!options) {
+      void initialCb.onPlayerError("Invalid YouTube playlist or video ID.", 2);
+      return;
+    }
 
     loadYouTubeIframeApi()
       .then((YT) => {
-        if (cancelled || !hostRef.current || playerRef.current) return;
-
+        if (disposed) return;
         const el = document.createElement("div");
         el.className = "w-full h-full";
-        hostRef.current.innerHTML = "";
-        hostRef.current.appendChild(el);
+        hostEl.innerHTML = "";
+        hostEl.appendChild(el);
 
-        const player = new YT.Player(el, {
-          width: "100%",
-          height: "100%",
-          playerVars: {
-            autoplay: 1,
-            playsinline: 1,
-            rel: 0,
-            modestbranding: 1,
-            origin: window.location.origin,
-          },
-          events: {
-            onReady: (ev) => {
-              readyRef.current = true;
-              const cb = callbacksRef.current;
-              const albumToLoad = cb.currentAlbum ?? targetAlbum;
-              loadedAlbumIdRef.current = albumToLoad.id;
-              const started = loadAlbumSource(
-                ev.target,
-                albumToLoad,
-                cb.resumeTrackIndex,
-                cb.resumeTimeSeconds,
-              );
-              if (!started) {
-                void cb.onPlayerError("Invalid YouTube playlist or video ID.", 2);
-              }
-            },
-            onStateChange: (ev) => {
-              const cb = callbacksRef.current;
-              if (endTimerRef.current) {
-                clearTimeout(endTimerRef.current);
-                endTimerRef.current = null;
-              }
-
-              if (ev.data === YTPlayerState.PLAYING) {
-                cb.onPlayStateChange(true);
-                void cb.onPlayerError(null);
-                const activeAlb = cb.currentAlbum;
-                if (activeAlb && !verifiedRef.current.has(activeAlb.id)) {
-                  verifiedRef.current.add(activeAlb.id);
-                  void cb.onAlbumVerified(activeAlb.id);
-                }
-              } else if (ev.data === YTPlayerState.PAUSED) {
-                cb.onPlayStateChange(false);
-              } else if (ev.data === YTPlayerState.ENDED) {
-                const activeAlb = cb.currentAlbum;
-                if (!activeAlb) return;
-                const pl = ev.target.getPlaylist();
-                const idx = ev.target.getPlaylistIndex();
-                const isSingleVideo = !activeAlb.youtubePlaylistId;
-                const isLastTrackInPlaylist =
-                  Boolean(pl && pl.length > 0 && idx >= pl.length - 1);
-
-                if (isSingleVideo || isLastTrackInPlaylist) {
-                  // Small grace period so YouTube internal track transitions don't misfire
-                  endTimerRef.current = setTimeout(() => {
-                    if (ev.target.getPlayerState() === YTPlayerState.ENDED) {
-                      void callbacksRef.current.onAlbumEnded();
-                    }
-                  }, 400);
-                }
-              }
-            },
-            onError: (ev) => {
-              const msg = describeYouTubeError(ev.data);
-              void callbacksRef.current.onPlayerError(msg, ev.data);
-            },
-          },
-        });
-
-        playerRef.current = player;
+        localPlayer = new YT.Player(el, options);
+        playerRef.current = localPlayer;
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!disposed) {
           void callbacksRef.current.onPlayerError(
             err instanceof Error
               ? err.message
@@ -257,65 +289,30 @@ export function PlayerDock({
       });
 
     return () => {
-      cancelled = true;
-    };
-  }, [currentAlbum, isOnline]);
-
-  // Cleanup player only on unmount
-  useEffect(() => {
-    return () => {
-      if (endTimerRef.current) clearTimeout(endTimerRef.current);
-      if (playerRef.current) {
+      disposed = true;
+      if (endTimerRef.current) {
+        clearTimeout(endTimerRef.current);
+        endTimerRef.current = null;
+      }
+      if (localPlayer) {
+        try {
+          localPlayer.destroy();
+        } catch {
+          // ignore
+        }
+      }
+      if (playerRef.current && playerRef.current !== localPlayer) {
         try {
           playerRef.current.destroy();
         } catch {
           // ignore
         }
-        playerRef.current = null;
-        readyRef.current = false;
-      }
-    };
-  }, []);
-
-  // Reset player instance refs when playback is cleared (e.g. current album deleted)
-  useEffect(() => {
-    if (currentAlbum) return;
-    if (endTimerRef.current) {
-      clearTimeout(endTimerRef.current);
-      endTimerRef.current = null;
-    }
-    if (playerRef.current) {
-      try {
-        playerRef.current.destroy();
-      } catch {
-        // ignore
       }
       playerRef.current = null;
-    }
-    readyRef.current = false;
-    loadedAlbumIdRef.current = null;
-  }, [currentAlbum]);
-
-  // Load new album into existing player when currentAlbumId changes
-  useEffect(() => {
-    if (!currentAlbum || !isOnline) return;
-    if (!playerRef.current || !readyRef.current) return;
-    if (loadedAlbumIdRef.current === currentAlbum.id) return;
-
-    loadedAlbumIdRef.current = currentAlbum.id;
-    const started = loadAlbumSource(
-      playerRef.current,
-      currentAlbum,
-      resumeTrackIndex,
-      resumeTimeSeconds,
-    );
-    if (!started) {
-      void callbacksRef.current.onPlayerError(
-        "Invalid YouTube playlist or video ID.",
-        2,
-      );
-    }
-  }, [currentAlbum, isOnline, resumeTrackIndex, resumeTimeSeconds]);
+      readyRef.current = false;
+      hostEl.innerHTML = "";
+    };
+  }, [sessionKey, isOnline]);
 
   // Poll playback time & track index while playing
   useEffect(() => {

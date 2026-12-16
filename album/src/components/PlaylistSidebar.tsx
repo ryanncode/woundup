@@ -2,30 +2,40 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Bookmark,
   Clock,
   Disc3,
-  FileText,
-  FolderSync,
-  HardDrive,
   History,
   Layers,
   PanelLeftClose,
   Play,
   Plus,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
-  WifiOff,
   X,
 } from "lucide-react";
+import {
+  EMPTY_PLAYLIST_FILTER,
+  collectPlaylistTagFacets,
+  countActivePlaylistFilters,
+  filterPlaylists,
+  toggleFilterValue,
+  type PlaylistFilterCriteria,
+  type PlaylistPlayableStatus,
+} from "../rotation/filter";
 import { getCurrentContextSlots } from "../rotation/scheduler";
 import type { ActiveView } from "../store/useAlbumStore";
 import {
   isAlbumPlayable,
   type AlbumRecord,
   type GenrePlaylist,
+  type RotationMode,
   type SavedTagQuery,
+  type SeasonSlot,
+  type TimeSlot,
 } from "../types/schema";
 import {
   ROTATION_MODE_META,
@@ -37,6 +47,16 @@ export const MIN_SIDEBAR_WIDTH = 220;
 export const MAX_SIDEBAR_WIDTH = 480;
 export const DEFAULT_SIDEBAR_WIDTH = 288;
 
+const PLAYABLE_STATUS_OPTIONS: Array<{
+  value: PlaylistPlayableStatus;
+  label: string;
+}> = [
+  { value: "all", label: "All" },
+  { value: "has-playable", label: "Playable" },
+  { value: "needs-urls", label: "Needs URLs" },
+  { value: "empty", label: "Empty" },
+];
+
 interface PlaylistSidebarProps {
   playlists: GenrePlaylist[];
   albums: AlbumRecord[];
@@ -46,10 +66,6 @@ interface PlaylistSidebarProps {
   historyCount: number;
   activeView: ActiveView;
   selectedPlaylistId: string | null;
-  linkedFileName?: string;
-  diskNeedsReconnect: boolean;
-  diskModifiedExternally: boolean;
-  isOnline: boolean;
   mobileOpen: boolean;
   collapsed: boolean;
   width: number;
@@ -62,8 +78,6 @@ interface PlaylistSidebarProps {
   onDeleteSavedQuery: (queryId: string) => void;
   onOpenNewPlaylist: () => void;
   onOpenQuickAdd: () => void;
-  onOpenMarkdownImport: () => void;
-  onOpenDataSync: () => void;
 }
 
 export function PlaylistSidebar({
@@ -75,10 +89,6 @@ export function PlaylistSidebar({
   historyCount,
   activeView,
   selectedPlaylistId,
-  linkedFileName,
-  diskNeedsReconnect,
-  diskModifiedExternally,
-  isOnline,
   mobileOpen,
   collapsed,
   width,
@@ -91,14 +101,16 @@ export function PlaylistSidebar({
   onDeleteSavedQuery,
   onOpenNewPlaylist,
   onOpenQuickAdd,
-  onOpenMarkdownImport,
-  onOpenDataSync,
 }: PlaylistSidebarProps) {
   const albumMap = useMemo(
     () => new Map(albums.map((a) => [a.id, a])),
     [albums],
   );
   const currentContext = useMemo(() => getCurrentContextSlots(), []);
+  const [playlistFilter, setPlaylistFilter] = useState<PlaylistFilterCriteria>(
+    EMPTY_PLAYLIST_FILTER,
+  );
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -153,15 +165,42 @@ export function PlaylistSidebar({
     window.addEventListener("pointercancel", onPointerUp);
   }
 
-  const contextPlaylists = useMemo(
-    () =>
-      playlists.filter(
-        (pl) =>
-          pl.timeSlot === currentContext.timeSlot ||
-          pl.season === currentContext.season,
-      ),
-    [playlists, currentContext],
+  const playlistTagFacets = useMemo(
+    () => collectPlaylistTagFacets(playlists),
+    [playlists],
   );
+
+  const filteredPlaylists = useMemo(
+    () => filterPlaylists(playlists, albums, playlistFilter),
+    [playlists, albums, playlistFilter],
+  );
+
+  const activeFilterCount = countActivePlaylistFilters(playlistFilter);
+  const isRightNowPresetActive =
+    playlistFilter.timeSlots.length === 1 &&
+    playlistFilter.timeSlots[0] === currentContext.timeSlot &&
+    playlistFilter.seasons.length === 1 &&
+    playlistFilter.seasons[0] === currentContext.season;
+
+  function resetPlaylistFilters() {
+    setPlaylistFilter(EMPTY_PLAYLIST_FILTER);
+  }
+
+  function toggleRightNowPreset() {
+    if (isRightNowPresetActive) {
+      setPlaylistFilter((prev) => ({
+        ...prev,
+        timeSlots: [],
+        seasons: [],
+      }));
+      return;
+    }
+    setPlaylistFilter((prev) => ({
+      ...prev,
+      timeSlots: [currentContext.timeSlot],
+      seasons: [currentContext.season],
+    }));
+  }
 
   const navBtnClass = (active: boolean) =>
     `w-full flex items-center justify-between px-3 py-2 rounded text-xs font-medium transition-colors ${
@@ -223,7 +262,7 @@ export function PlaylistSidebar({
         </div>
 
         {/* Primary CTA */}
-        <div className="p-3 border-b border-slate-800 space-y-2">
+        <div className="p-3 border-b border-slate-800">
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -248,18 +287,6 @@ export function PlaylistSidebar({
               Playlist
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              onOpenMarkdownImport();
-              onCloseMobile();
-            }}
-            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-bold uppercase tracking-wider bg-slate-950 hover:bg-slate-800 text-teal-300 border border-slate-700 transition-colors"
-          >
-            <FileText size={13} />
-            Import .playlist.md / Folder
-          </button>
         </div>
 
         {/* Scrollable Nav */}
@@ -323,91 +350,326 @@ export function PlaylistSidebar({
             </div>
           </div>
 
-          {/* Right Now Time/Season Context */}
-          {contextPlaylists.length > 0 && (
-            <div>
-              <div className="px-2 mb-2 flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-teal-400 flex items-center gap-1">
-                  <Sparkles size={10} />
-                  For Right Now
+          {/* Single Unified Playlists Section + Dynamic Filters */}
+          <div className="space-y-2">
+            <div className="px-1 flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                  Playlists
                 </span>
-                <span className="text-[9px] text-slate-500">
-                  {TIME_SLOT_LABELS[currentContext.timeSlot].split(" ")[0]}
+                <span className="text-[10px] text-slate-500">
+                  {activeFilterCount > 0
+                    ? `${filteredPlaylists.length}/${playlists.length}`
+                    : playlists.length}
                 </span>
               </div>
-              <div className="space-y-1">
-                {contextPlaylists.map((pl) => {
-                  const isSelected =
-                    activeView === "playlist" && selectedPlaylistId === pl.id;
-                  const playable = pl.albumIds.some((id) => {
-                    const a = albumMap.get(id);
-                    return a ? isAlbumPlayable(a) : false;
-                  });
-                  return (
-                    <div
-                      key={`ctx-${pl.id}`}
-                      className={`group flex items-center gap-1 rounded border transition-colors ${
-                        isSelected
-                          ? "bg-teal-950/60 border-teal-500/40 text-teal-200"
-                          : "bg-slate-950/40 border-slate-800/80 hover:bg-slate-800/70 text-slate-300"
-                      }`}
+
+              {playlists.length > 0 && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {activeFilterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetPlaylistFilters}
+                      title="Show full playlist list"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[10px] font-bold uppercase text-teal-200 transition-colors"
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectView("playlist", pl.id);
-                          onCloseMobile();
-                        }}
-                        className="flex-1 min-w-0 text-left px-2.5 py-1.5"
-                      >
-                        <div className="truncate text-xs font-semibold">
-                          {pl.name}
-                        </div>
-                        <div className="text-[9px] text-slate-500 truncate">
-                          {pl.season
-                            ? SEASON_LABELS[pl.season].split(" (")[0]
-                            : ""}
-                          {pl.season && pl.timeSlot ? " · " : ""}
-                          {pl.timeSlot
-                            ? TIME_SLOT_LABELS[pl.timeSlot].split(" (")[0]
-                            : ""}
-                        </div>
-                      </button>
-                      {playable && (
+                      <RotateCcw size={10} />
+                      All ({playlists.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFiltersOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold uppercase transition-colors ${
+                      filtersOpen || activeFilterCount > 0
+                        ? "bg-slate-800 border-teal-500/60 text-teal-300"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <SlidersHorizontal size={10} />
+                    Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {playlists.length > 0 && (
+              <div className="relative">
+                <Search
+                  size={12}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+                />
+                <input
+                  type="text"
+                  value={playlistFilter.searchText}
+                  onChange={(e) =>
+                    setPlaylistFilter((prev) => ({
+                      ...prev,
+                      searchText: e.target.value,
+                    }))
+                  }
+                  placeholder="Search playlists, notes, tags..."
+                  className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded pl-7 pr-7 py-1.5 text-[11px] text-slate-100 placeholder-slate-600 focus:outline-none"
+                />
+                {playlistFilter.searchText && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPlaylistFilter((prev) => ({ ...prev, searchText: "" }))
+                    }
+                    aria-label="Clear playlist search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Elaborate Dynamic Filter Drawer */}
+            {filtersOpen && playlists.length > 0 && (
+              <div className="p-2.5 rounded bg-slate-950/90 border border-slate-800 space-y-3 text-[10px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={resetPlaylistFilters}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded border font-bold uppercase transition-colors ${
+                      activeFilterCount === 0
+                        ? "bg-teal-950/80 border-teal-500 text-teal-200"
+                        : "bg-slate-900 border-slate-700 text-slate-300 hover:border-teal-500/60"
+                    }`}
+                  >
+                    <RotateCcw size={10} />
+                    Full List ({playlists.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleRightNowPreset}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded border font-bold uppercase transition-colors ${
+                      isRightNowPresetActive
+                        ? "bg-teal-950/80 border-teal-500 text-teal-200"
+                        : "bg-slate-900 border-slate-700 text-slate-300 hover:border-teal-500/60"
+                    }`}
+                  >
+                    <Sparkles size={10} />
+                    Right Now
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="uppercase tracking-wider text-slate-500 font-bold">
+                    Time of Day
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(Object.keys(TIME_SLOT_LABELS) as TimeSlot[]).map((ts) => {
+                      const active = playlistFilter.timeSlots.includes(ts);
+                      return (
+                        <button
+                          key={ts}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistFilter((prev) => ({
+                              ...prev,
+                              timeSlots: toggleFilterValue(prev.timeSlots, ts),
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded border transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {TIME_SLOT_LABELS[ts].split(" (")[0]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="uppercase tracking-wider text-slate-500 font-bold">
+                    Season
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(Object.keys(SEASON_LABELS) as SeasonSlot[]).map((ss) => {
+                      const active = playlistFilter.seasons.includes(ss);
+                      return (
+                        <button
+                          key={ss}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistFilter((prev) => ({
+                              ...prev,
+                              seasons: toggleFilterValue(prev.seasons, ss),
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded border transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {SEASON_LABELS[ss].split(" (")[0]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="uppercase tracking-wider text-slate-500 font-bold">
+                    Playability
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {PLAYABLE_STATUS_OPTIONS.map((opt) => {
+                      const active = playlistFilter.playableStatus === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistFilter((prev) => ({
+                              ...prev,
+                              playableStatus: opt.value,
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded border transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="uppercase tracking-wider text-slate-500 font-bold">
+                    Rotation Mode
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(Object.keys(ROTATION_MODE_META) as RotationMode[]).map(
+                      (mode) => {
+                        const active =
+                          playlistFilter.rotationModes.includes(mode);
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            title={ROTATION_MODE_META[mode].label}
+                            onClick={() =>
+                              setPlaylistFilter((prev) => ({
+                                ...prev,
+                                rotationModes: toggleFilterValue(
+                                  prev.rotationModes,
+                                  mode,
+                                ),
+                              }))
+                            }
+                            className={`px-2 py-0.5 rounded border transition-colors ${
+                              active
+                                ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {ROTATION_MODE_META[mode].short}
+                          </button>
+                        );
+                      },
+                    )}
+                  </div>
+                </div>
+
+                {playlistTagFacets.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="uppercase tracking-wider text-slate-500 font-bold">
+                        Playlist Tags
+                      </span>
+                      {playlistFilter.tags.length >= 2 && (
                         <button
                           type="button"
-                          onClick={() => onQuickPlayPlaylist(pl.id)}
-                          className="mr-1.5 p-1 rounded bg-slate-950 text-teal-400 hover:bg-teal-600 hover:text-white"
+                          onClick={() =>
+                            setPlaylistFilter((prev) => ({
+                              ...prev,
+                              tagMatchMode:
+                                prev.tagMatchMode === "all" ? "any" : "all",
+                            }))
+                          }
+                          className="text-[9px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-teal-300 uppercase font-bold"
                         >
-                          <Play size={11} fill="currentColor" />
+                          Match: {playlistFilter.tagMatchMode}
                         </button>
                       )}
                     </div>
-                  );
-                })}
+                    <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                      {playlistTagFacets.map((f) => {
+                        const active = playlistFilter.tags.includes(f.tag);
+                        return (
+                          <button
+                            key={f.tag}
+                            type="button"
+                            onClick={() =>
+                              setPlaylistFilter((prev) => ({
+                                ...prev,
+                                tags: toggleFilterValue(prev.tags, f.tag),
+                              }))
+                            }
+                            className={`px-1.5 py-0.5 rounded border transition-colors ${
+                              active
+                                ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            #{f.tag} ({f.count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            )}
 
-          {/* Playlists */}
-          <div>
-            <div className="px-2 mb-2 flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                Playlists
-              </span>
-              <span className="text-[10px] text-slate-600">
-                {playlists.length}
-              </span>
-            </div>
+            {/* Obvious Active Filter Strip -> Back to Full List */}
+            {activeFilterCount > 0 && (
+              <div className="px-2.5 py-1.5 rounded bg-teal-950/35 border border-teal-700/50 flex items-center justify-between gap-2 text-[10px]">
+                <span className="text-teal-200 truncate">
+                  Showing {filteredPlaylists.length} of {playlists.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={resetPlaylistFilters}
+                  className="shrink-0 font-bold uppercase text-teal-300 hover:text-white underline underline-offset-2"
+                >
+                  Show Full List
+                </button>
+              </div>
+            )}
 
             {playlists.length === 0 ? (
               <div className="px-3 py-3 rounded border border-dashed border-slate-800 text-[11px] text-slate-500">
-                No playlists yet. Create a vibe playlist or import{" "}
+                No playlists yet. Create a playlist or import{" "}
                 <code>.playlist.md</code> notes.
+              </div>
+            ) : filteredPlaylists.length === 0 ? (
+              <div className="px-3 py-4 rounded border border-dashed border-slate-800 text-center space-y-2 text-[11px] text-slate-400">
+                <p>No playlists match the current filters.</p>
+                <button
+                  type="button"
+                  onClick={resetPlaylistFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-bold uppercase"
+                >
+                  <RotateCcw size={10} />
+                  Show Full List ({playlists.length})
+                </button>
               </div>
             ) : (
               <div className="space-y-1">
-                {playlists.map((pl) => {
+                {filteredPlaylists.map((pl) => {
                   const isSelected =
                     activeView === "playlist" && selectedPlaylistId === pl.id;
                   const modeMeta = ROTATION_MODE_META[pl.rotationMode];
@@ -441,9 +703,20 @@ export function PlaylistSidebar({
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
-                          <span className="px-1 py-0.2 bg-slate-950 border border-slate-800 rounded text-[9px] text-teal-400">
+                          <span className="px-1 py-0.2 bg-slate-950 border border-slate-800 rounded text-[9px] text-teal-400 shrink-0">
                             {modeMeta.short}
                           </span>
+                          {(pl.timeSlot || pl.season) && (
+                            <span className="text-[9px] text-slate-400 shrink-0">
+                              {pl.timeSlot
+                                ? TIME_SLOT_LABELS[pl.timeSlot].split(" (")[0]
+                                : ""}
+                              {pl.timeSlot && pl.season ? " · " : ""}
+                              {pl.season
+                                ? SEASON_LABELS[pl.season].split(" (")[0]
+                                : ""}
+                            </span>
+                          )}
                           {pl.tags.length > 0 && (
                             <span className="truncate">
                               {pl.tags.slice(0, 3).join(" · ")}
@@ -504,50 +777,6 @@ export function PlaylistSidebar({
               </div>
             </div>
           )}
-        </div>
-
-        {/* Footer Status */}
-        <div className="p-3 border-t border-slate-800 space-y-2 bg-slate-950/60">
-          {!isOnline && (
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded bg-amber-950/60 border border-amber-700/50 text-[11px] text-amber-300">
-              <WifiOff size={13} className="shrink-0" />
-              <span>Offline — library ready, YouTube paused</span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              onOpenDataSync();
-              onCloseMobile();
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs transition-colors"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              {diskModifiedExternally ? (
-                <AlertTriangle
-                  size={14}
-                  className="text-amber-400 shrink-0"
-                />
-              ) : linkedFileName ? (
-                <FolderSync size={14} className="text-teal-400 shrink-0" />
-              ) : (
-                <HardDrive size={14} className="text-slate-400 shrink-0" />
-              )}
-              <span className="truncate text-slate-200">
-                {diskModifiedExternally
-                  ? "Disk File Updated!"
-                  : diskNeedsReconnect
-                    ? "Reconnect File"
-                    : linkedFileName
-                      ? linkedFileName
-                      : "Data, Sync & Settings"}
-              </span>
-            </span>
-            <span className="text-[10px] uppercase tracking-wider text-teal-400 shrink-0 ml-2">
-              {linkedFileName ? "Sync" : "Local"}
-            </span>
-          </button>
         </div>
 
         {/* Desktop Drag-Resize Handle */}

@@ -8,12 +8,19 @@ import {
   FileText,
   FolderOpen,
   Link2,
+  RotateCcw,
+  RotateCw,
   Upload,
   X,
 } from "lucide-react";
 import {
+  getItemYearInput,
   parseMarkdownPlaylist,
   parsedMarkdownToRecords,
+  parseYearSlotValue,
+  transformItemMetadataSlots,
+  transformPlaylistMetadataSlots,
+  type MetadataSlotTransform,
   type ParsedMarkdownAlbumItem,
   type ParsedMarkdownPlaylist,
 } from "../sync/markdownIngest";
@@ -56,6 +63,7 @@ export function MarkdownImportModal({
   const [pasteMode, setPasteMode] = useState(false);
   const [pasteName, setPasteName] = useState("pasted-playlist.md");
   const [pasteText, setPasteText] = useState("");
+  const [slotScope, setSlotScope] = useState<"all" | "selected">("all");
   const [importing, setImporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -132,6 +140,29 @@ export function MarkdownImportModal({
       ...pl,
       items: pl.items.map((it) =>
         it.tempId === tempId ? { ...it, ...patch } : it,
+      ),
+    }));
+  }
+
+  function handleBulkSlotTransform(transform: MetadataSlotTransform) {
+    updateActivePlaylist((pl) => ({
+      ...pl,
+      items: transformPlaylistMetadataSlots(
+        pl.items,
+        transform,
+        slotScope === "selected",
+      ),
+    }));
+  }
+
+  function handleItemSlotTransform(
+    tempId: string,
+    transform: MetadataSlotTransform,
+  ) {
+    updateActivePlaylist((pl) => ({
+      ...pl,
+      items: pl.items.map((it) =>
+        it.tempId === tempId ? transformItemMetadataSlots(it, transform) : it,
       ),
     }));
   }
@@ -516,6 +547,83 @@ export function MarkdownImportModal({
                       </div>
                     </div>
 
+                    {activeStaged.items.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 rounded bg-slate-950/60 border border-slate-800 text-[11px]">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold mr-1">
+                          Fix Flipped Slots
+                        </span>
+                        <select
+                          value={slotScope}
+                          onChange={(e) =>
+                            setSlotScope(e.target.value as "all" | "selected")
+                          }
+                          aria-label="Slot rotation scope"
+                          className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-300"
+                        >
+                          <option value="all">
+                            All ({activeStaged.items.length})
+                          </option>
+                          <option value="selected">
+                            Selected (
+                            {activeStaged.items.filter((i) => i.selected).length}
+                            )
+                          </option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleBulkSlotTransform("swap-artist-album")
+                          }
+                          title="Swap Artist and Album Title across items"
+                          className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-[10px]"
+                        >
+                          Artist ↔ Album
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleBulkSlotTransform("swap-album-year")
+                          }
+                          title="Swap Album Title and Year across items"
+                          className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-[10px]"
+                        >
+                          Album ↔ Year
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleBulkSlotTransform("swap-artist-year")
+                          }
+                          title="Swap Artist and Year across items"
+                          className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-[10px]"
+                        >
+                          Artist ↔ Year
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleBulkSlotTransform("rotate-forward")
+                          }
+                          title="Shift right across slots: Artist → Album → Year → Artist"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-teal-300 hover:text-white text-[10px]"
+                        >
+                          <RotateCw size={10} />
+                          Shift →
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleBulkSlotTransform("rotate-backward")
+                          }
+                          title="Shift left across slots: Artist ← Album ← Year ← Artist"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-teal-300 hover:text-white text-[10px]"
+                        >
+                          <RotateCcw size={10} />
+                          Shift ←
+                        </button>
+                      </div>
+                    )}
+
                     {activeStaged.warnings.map((w, i) => (
                       <div
                         key={i}
@@ -570,12 +678,12 @@ export function MarkdownImportModal({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  updateItem(item.tempId, {
-                                    artist: item.title,
-                                    title: item.artist,
-                                  })
+                                  handleItemSlotTransform(
+                                    item.tempId,
+                                    "swap-artist-album",
+                                  )
                                 }
-                                title="Swap Artist & Title"
+                                title="Swap Artist & Album"
                                 className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
                               >
                                 <ArrowLeftRight size={12} />
@@ -592,6 +700,49 @@ export function MarkdownImportModal({
                                 placeholder="Album / Mix Title"
                                 className="flex-1 min-w-40 bg-slate-900 border border-slate-800 focus:border-teal-500 rounded px-2 py-1 text-white font-semibold"
                               />
+
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={getItemYearInput(item)}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  updateItem(item.tempId, {
+                                    yearInput: raw,
+                                    year: parseYearSlotValue(raw),
+                                  });
+                                }}
+                                placeholder="Year"
+                                aria-label="Release year"
+                                title={
+                                  getItemYearInput(item).trim() &&
+                                  parseYearSlotValue(getItemYearInput(item)) ===
+                                    undefined
+                                    ? "Not a 4-digit year yet (rotate or edit)"
+                                    : "Release year"
+                                }
+                                className={`w-20 bg-slate-900 border rounded px-2 py-1 text-[11px] focus:outline-none ${
+                                  getItemYearInput(item).trim() &&
+                                  parseYearSlotValue(getItemYearInput(item)) ===
+                                    undefined
+                                    ? "border-amber-600/70 text-amber-200 focus:border-amber-400"
+                                    : "border-slate-800 text-slate-300 focus:border-teal-500"
+                                }`}
+                              />
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleItemSlotTransform(
+                                    item.tempId,
+                                    "rotate-forward",
+                                  )
+                                }
+                                title="Rotate row slots: Artist → Album → Year → Artist"
+                                className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300"
+                              >
+                                <RotateCw size={12} />
+                              </button>
 
                               <select
                                 value={item.kind}

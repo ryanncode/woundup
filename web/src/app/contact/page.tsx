@@ -1,48 +1,65 @@
+import Link from "next/link";
+import { Mail, Code2 } from "lucide-react";
+
 export default function Contact() {
   return (
     <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-24 mt-16 font-mono flex-1 flex flex-col">
       <div className="mb-12 border-b-2 border-slate-800 pb-8 text-center">
         <h1 className="text-3xl font-black text-slate-100 tracking-tight uppercase mb-2">
-          Contact Ops
+          About &amp; Contact
         </h1>
         <p className="text-slate-500 text-sm uppercase tracking-widest font-bold">
-          System inquiries and enterprise deployment
+          Project &amp; Studio Information
         </p>
       </div>
 
-      <div className="bg-slate-900 border-2 border-slate-700 p-8 rounded shadow-lg">
-        <form className="space-y-6">
-          <div>
-            <label className="block text-slate-300 text-xs font-bold uppercase tracking-wider mb-2" htmlFor="sys_id">
-              System ID / Callsign
-            </label>
-            <input 
-              id="sys_id" 
-              type="text" 
-              className="w-full bg-slate-950 border-2 border-slate-800 rounded p-3 text-white focus:outline-none focus:border-teal-500 transition-colors placeholder-slate-700" 
-              placeholder="Enter identifier"
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-300 text-xs font-bold uppercase tracking-wider mb-2" htmlFor="transmission">
-              Transmission Data
-            </label>
-            <textarea 
-              id="transmission" 
-              rows={5}
-              className="w-full bg-slate-950 border-2 border-slate-800 rounded p-3 text-white focus:outline-none focus:border-teal-500 transition-colors placeholder-slate-700 resize-none" 
-              placeholder="Enter message details..."
-            ></textarea>
-          </div>
-
-          <button 
-            type="button" 
-            className="w-full py-4 text-sm font-bold uppercase tracking-wider text-white bg-teal-600 border-2 border-teal-500 rounded hover:bg-teal-500 transition-colors shadow-sm"
+      <div className="bg-slate-900 border-2 border-slate-700 p-8 rounded shadow-lg space-y-6 text-slate-300">
+        <p className="leading-relaxed">
+          Wound Up Here is built by{" "}
+          <a
+            href="https://firstsynth.dev"
+            target="_blank"
+            rel="noreferrer"
+            className="text-teal-400 hover:text-teal-300 underline underline-offset-4 font-bold transition-colors"
           >
-            Transmit Protocol
-          </button>
-        </form>
+            First Synthesis
+          </a>{" "}
+          (First Synthesis LLC), extending our work on deterministic computation and vector-space routing into real-time audio DSP and music discovery.{" "}
+          <Link href="/about" className="text-teal-400 hover:text-teal-300 underline underline-offset-4 transition-colors">
+            Read more on the About page
+          </Link>
+          .
+        </p>
+
+        <div className="pt-6 border-t border-slate-800 space-y-4 text-sm">
+          <div className="flex items-center gap-3">
+            <Mail size={16} className="text-teal-400 shrink-0" />
+            <span className="text-slate-400 uppercase tracking-wider text-xs font-bold w-16">
+              Email
+            </span>
+            <a
+              href="mailto:firstsynthesis@gmail.com"
+              className="text-teal-400 hover:text-teal-300 underline underline-offset-4 transition-colors break-all"
+            >
+              firstsynthesis@gmail.com
+            </a>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <Code2 size={16} className="text-teal-400 shrink-0" />
+            <span className="text-slate-400 uppercase tracking-wider text-xs font-bold w-16">
+              GitHub
+            </span>
+            <a
+              href="https://github.com/ryanncode"
+              target="_blank"
+              rel="noreferrer"
+              className="text-teal-400 hover:text-teal-300 underline underline-offset-4 transition-colors"
+            >
+              @ryanncode
+            </a>
+          </div>
+        </div>
       </div>
     </div>
   );

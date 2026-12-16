@@ -27,7 +27,6 @@ export function Footer() {
               <li><Link href="/album" className="text-slate-400 hover:text-teal-400 transition-colors">Album Rotation PWA</Link></li>
               <li><Link href="/vici" className="text-slate-400 hover:text-slate-200 transition-colors">Vici Engine Info</Link></li>
               <li><a href="https://dj.woundup.org" className="text-slate-400 hover:text-teal-400 transition-colors">Launch Vici App</a></li>
-              <li><Link href="/pricing" className="text-slate-400 hover:text-slate-200 transition-colors">Pricing</Link></li>
             </ul>
           </div>
           
@@ -36,7 +35,7 @@ export function Footer() {
             <ul className="space-y-3">
               <li><Link href="/privacy" className="text-slate-400 hover:text-slate-200 transition-colors">Privacy Policy</Link></li>
               <li><Link href="/terms" className="text-slate-400 hover:text-slate-200 transition-colors">Terms of Service</Link></li>
-              <li><Link href="/contact" className="text-slate-400 hover:text-slate-200 transition-colors">Contact</Link></li>
+              <li><Link href="/about#contact" className="text-slate-400 hover:text-slate-200 transition-colors">About &amp; Contact</Link></li>
             </ul>
           </div>
         </div>

@@ -1,3 +1,5 @@
+import { Code2, Mail } from "lucide-react";
+
 export default function About() {
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-24 mt-16 font-mono">
@@ -20,6 +22,52 @@ export default function About() {
         <p>
           We built Wound Up to solve this. It is a strictly <strong className="text-white">content-based</strong> discovery engine, not a popularity contest. By leveraging semantic AI embeddings and high-performance vector search, Wound Up maps the exact mood and sound of a recorded mix. When your set ends, it seamlessly queues up another mix that shares that exact same sonic profile, allowing you to listen to a curated string of similar sets without ever breaking the vibe or falling into an endless, dull stream of background noise.
         </p>
+
+        <div id="contact" className="pt-6 border-t border-slate-800 mt-8 space-y-4">
+          <h2 className="text-sm font-bold text-slate-100 uppercase tracking-widest">
+            Studio &amp; <span className="text-teal-400">Contact</span>
+          </h2>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            Wound Up Here is built by{" "}
+            <a
+              href="https://firstsynth.dev"
+              target="_blank"
+              rel="noreferrer"
+              className="text-teal-400 hover:text-teal-300 underline underline-offset-4 font-bold transition-colors"
+            >
+              First Synthesis
+            </a>{" "}
+            (First Synthesis LLC), extending our work on deterministic computation and vector-space routing into real-time audio DSP and music discovery.
+          </p>
+          <div className="space-y-3 pt-2 text-sm">
+            <div className="flex items-center gap-3">
+              <Mail size={16} className="text-teal-400 shrink-0" />
+              <span className="text-slate-400 uppercase tracking-wider text-xs font-bold w-16">
+                Email
+              </span>
+              <a
+                href="mailto:firstsynthesis@gmail.com"
+                className="text-teal-400 hover:text-teal-300 underline underline-offset-4 transition-colors break-all"
+              >
+                firstsynthesis@gmail.com
+              </a>
+            </div>
+            <div className="flex items-center gap-3">
+              <Code2 size={16} className="text-teal-400 shrink-0" />
+              <span className="text-slate-400 uppercase tracking-wider text-xs font-bold w-16">
+                GitHub
+              </span>
+              <a
+                href="https://github.com/ryanncode"
+                target="_blank"
+                rel="noreferrer"
+                className="text-teal-400 hover:text-teal-300 underline underline-offset-4 transition-colors"
+              >
+                @ryanncode
+              </a>
+            </div>
+          </div>
+        </div>
         
         <div className="pt-6 border-t border-slate-800 mt-8">
           <p className="text-sm text-slate-500 uppercase tracking-widest font-bold">

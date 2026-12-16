@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { parseMarkdownBlocks } from "../components/MarkdownProse";
 import {
   parseMarkdownPlaylist,
   parsedMarkdownToRecords,
+  transformPlaylistMetadataSlots,
 } from "../sync/markdownIngest";
 import {
   buildYouTubeSearchUrls,
@@ -154,5 +156,186 @@ This list focuses on balanced afternoon listening.
     const search = buildYouTubeSearchUrls("Biosphere", "Substrata");
     expect(search.ytMusicSearchUrl).toContain("music.youtube.com/search?q=");
     expect(search.youtubeAlbumSearchUrl).toContain("full%20album");
+  });
+
+  it("parses slacker-rock-indie-country numbered anthologies, URL sub-bullets, intersecting axes, and Stage III tables", () => {
+    const md = `# Slacker Rock / Indie Country - Playlist
+
+Intro paragraph describing the 35-album progression.
+
+## Stage I: The Five Core Pillars and Single-Axis Analogues
+
+Stage I prose overview.
+
+1. **Treaty Oak Revival — *All Albums & Talco Tapes Anthology***
+* **YouTube Link:** [https://music.youtube.com/playlist?list=PLSeKCO3H2IO0](https://music.youtube.com/playlist?list=PLSeKCO3H2IO0)
+* **Sonic Role:** Baseline Texas Red Dirt post-grunge template.
+
+6. **Vincent Neil Emerson — *Self-Titled & Essential Tracks Anthology***
+* **YouTube Link:** [https://music.youtube.com/playlist?list=PLV-bxJl3LKWGqBrrHc2O6dB0bLRltaRO](https://music.youtube.com/playlist?list=PLV-bxJl3LKWGqBrrHc2O6dB0bLRltaRO)_
+* **Sonic Role:** Unhurried outlaw folk-country pillar.
+
+7. **Townes Van Zandt — *Delta Momma Blues* (1970)**
+* **YouTube Link:** [https://music.youtube.com/browse/MPREb_J7zj4YDinIA](https://music.youtube.com/browse/MPREb_J7zj4YDinIA)
+* **Sonic Role:** Minor-key country-blues progressions.
+
+## Stage II: Multi-Axis Intersections and Cross-Pollination Hybrids
+
+18. **Songs: Ohia / Magnolia Electric Co. — *Jason Molina Anthology***
+* **YouTube Link:** [https://music.youtube.com/playlist?list=PLclYSDMII3TfvDR2fxIe_6JWXgoKNsjYv](https://music.youtube.com/playlist?list=PLclYSDMII3TfvDR2fxIe_6JWXgoKNsjYv)
+* **Intersecting Axes:** Vincent Neil Emerson, Treaty Oak Revival, and The Velvet Underground.
+* **Sonic Role:** Fuses steel-guitar outlaw country with distortion-drenched electric jams.
+
+## Stage III: Emo Vocal Twang and Edge-of-Breakup Country Blues
+
+| Order | Artist & Release | Vocal Twang & Emo Cadence | Country-Blues Guitar Tone | Active YouTube Link |
+| --- | --- | --- | --- | --- |
+| **26** | **The Good Life** — *Album of the Year* (2004) | Quivering, emotionally exposed Midwestern twang | Warm, slightly overdriven country-blues guitar licks | [https://music.youtube.com/playlist?list=PLS-tK4oRUDpEpTOWVucM1jS0XZUmm2z5z](https://music.youtube.com/playlist?list=PLS-tK4oRUDpEpTOWVucM1jS0XZUmm2z5z) |
+| **30** | **Wednesday** — *Rat Saw God* (2023) | Cracked Southern-emo vocal ache | Lap steel and twin electric guitars | [https://www.youtube.com/watch?v=XMPs8XWAfkk](https://www.youtube.com/watch?v=XMPs8XWAfkk) |
+`;
+
+    const parsed = parseMarkdownPlaylist(
+      "slacker-rock-indie-country.playlist.md",
+      md,
+    );
+    expect(parsed.playlistName).toBe("Slacker Rock / Indie Country");
+    expect(parsed.description).not.toContain("YouTube Link:");
+    expect(parsed.items).toHaveLength(6);
+
+    const treaty = parsed.items[0];
+    expect(treaty.artist).toBe("Treaty Oak Revival");
+    expect(treaty.title).toBe("All Albums & Talco Tapes Anthology");
+    expect(treaty.kind).toBe("album");
+    expect(treaty.youtubePlaylistId).toBe("PLSeKCO3H2IO0");
+    expect(treaty.notes).toContain("Sonic Role: Baseline Texas Red Dirt");
+    expect(treaty.sections).toEqual([
+      "Stage I: The Five Core Pillars and Single-Axis Analogues",
+    ]);
+
+    const vne = parsed.items[1];
+    expect(vne.youtubePlaylistId).toBe("PLV-bxJl3LKWGqBrrHc2O6dB0bLRltaRO");
+
+    const townes = parsed.items[2];
+    expect(townes.artist).toBe("Townes Van Zandt");
+    expect(townes.title).toBe("Delta Momma Blues");
+    expect(townes.year).toBe(1970);
+    expect(townes.youtubePlaylistId).toBeUndefined();
+    expect(townes.sourceUrl).toBe(
+      "https://music.youtube.com/browse/MPREb_J7zj4YDinIA",
+    );
+    expect(townes.notes).toContain("Sonic Role: Minor-key country-blues");
+
+    const molina = parsed.items[3];
+    expect(molina.artist).toBe("Songs: Ohia / Magnolia Electric Co.");
+    expect(molina.title).toBe("Jason Molina Anthology");
+    expect(molina.notes).toContain("Intersecting Axes:");
+    expect(molina.notes).toContain("Sonic Role: Fuses steel-guitar");
+
+    const goodLife = parsed.items[4];
+    expect(goodLife.artist).toBe("The Good Life");
+    expect(goodLife.title).toBe("Album of the Year");
+    expect(goodLife.year).toBe(2004);
+    expect(goodLife.youtubePlaylistId).toBe(
+      "PLS-tK4oRUDpEpTOWVucM1jS0XZUmm2z5z",
+    );
+    expect(goodLife.notes).toContain("Quivering");
+    expect(goodLife.notes).toContain("country-blues guitar licks");
+    expect(goodLife.sections).toEqual([
+      "Stage III: Emo Vocal Twang and Edge-of-Breakup Country Blues",
+    ]);
+
+    const wednesday = parsed.items[5];
+    expect(wednesday.artist).toBe("Wednesday");
+    expect(wednesday.title).toBe("Rat Saw God");
+    expect(wednesday.year).toBe(2023);
+    expect(wednesday.youtubeVideoId).toBe("XMPs8XWAfkk");
+  });
+
+  it("extracts YouTube links from artist/title/url markdown tables", () => {
+    const md = `# Winter Midday - Playlist
+
+| Album Artist | Album Title | YouTube URL |
+| --- | --- | --- |
+| Hania Rani | *Esja* | [https://www.youtube.com/watch?v=q7ucSisSMnM](https://www.youtube.com/watch?v=q7ucSisSMnM) |
+| Ryuichi Sakamoto | *12* | [https://music.youtube.com/playlist?list=OLAK5uy_lPEUI9obEoGMUWCSI8wkOzpXm5bcA37iM](https://music.youtube.com/playlist?list=OLAK5uy_lPEUI9obEoGMUWCSI8wkOzpXm5bcA37iM) |
+`;
+    const parsed = parseMarkdownPlaylist("winter-midday.playlist.md", md);
+    expect(parsed.items).toHaveLength(2);
+    expect(parsed.items[0].youtubeVideoId).toBe("q7ucSisSMnM");
+    expect(parsed.items[1].youtubePlaylistId).toBe(
+      "OLAK5uy_lPEUI9obEoGMUWCSI8wkOzpXm5bcA37iM",
+    );
+  });
+
+  it("rotates and swaps artist/album/year slots losslessly across parsed items", () => {
+    const md = `# Test Flipped
+
+1. **Rubberneck — Toadies (1994)**
+2. **White Blood Cells — The White Stripes (2001)**
+`;
+    const parsed = parseMarkdownPlaylist("flipped.playlist.md", md);
+    expect(parsed.items[0].artist).toBe("Rubberneck");
+    expect(parsed.items[0].title).toBe("Toadies");
+    expect(parsed.items[0].year).toBe(1994);
+
+    // Swap Artist <-> Album across all items
+    const swapped = transformPlaylistMetadataSlots(
+      parsed.items,
+      "swap-artist-album",
+    );
+    expect(swapped[0].artist).toBe("Toadies");
+    expect(swapped[0].title).toBe("Rubberneck");
+    expect(swapped[0].year).toBe(1994);
+    expect(swapped[1].artist).toBe("The White Stripes");
+    expect(swapped[1].title).toBe("White Blood Cells");
+
+    // Rotate forward 3 times returns exact original slots losslessly
+    const r1 = transformPlaylistMetadataSlots(swapped, "rotate-forward");
+    expect(r1[0].artist).toBe("1994");
+    expect(r1[0].title).toBe("Toadies");
+    expect(r1[0].year).toBeUndefined();
+    expect(r1[0].yearInput).toBe("Rubberneck");
+
+    const r2 = transformPlaylistMetadataSlots(r1, "rotate-forward");
+    expect(r2[0].artist).toBe("Rubberneck");
+    expect(r2[0].title).toBe("1994");
+    expect(r2[0].yearInput).toBe("Toadies");
+
+    const r3 = transformPlaylistMetadataSlots(r2, "rotate-forward");
+    expect(r3[0].artist).toBe("Toadies");
+    expect(r3[0].title).toBe("Rubberneck");
+    expect(r3[0].year).toBe(1994);
+
+    // Swap Album <-> Year and reverse via rotate-backward
+    const swapAY = transformPlaylistMetadataSlots(swapped, "swap-album-year");
+    expect(swapAY[0].title).toBe("1994");
+    expect(swapAY[0].yearInput).toBe("Rubberneck");
+
+    const records = parsedMarkdownToRecords({ ...parsed, items: r3 });
+    expect(records.albums[0].artist).toBe("Toadies");
+    expect(records.albums[0].title).toBe("Rubberneck");
+    expect(records.albums[0].year).toBe(1994);
+  });
+
+  it("parses markdown headings, blockquotes, lists, and paragraphs for readable notes display", () => {
+    const blocks = parseMarkdownBlocks(`## Stage I
+
+Intro paragraph line one.
+Intro paragraph line two.
+
+> Unifying structural note.
+
+* Bullet one
+* Bullet two`);
+
+    expect(blocks).toEqual([
+      { type: "heading", level: 2, text: "Stage I" },
+      {
+        type: "paragraph",
+        text: "Intro paragraph line one. Intro paragraph line two.",
+      },
+      { type: "blockquote", lines: ["Unifying structural note."] },
+      { type: "list", ordered: false, items: ["Bullet one", "Bullet two"] },
+    ]);
   });
 });

@@ -59,6 +59,7 @@ export interface GenrePlaylist {
   rotationMode: RotationMode;
   albumIds: string[];
   albumTiers?: Record<string, RotationTier>;
+  albumSections?: Record<string, string[]>;
   timeSlot?: TimeSlot;
   season?: SeasonSlot;
   referenceLinks?: ReferenceLink[];
@@ -106,7 +107,7 @@ export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
   includeHistoryInSyncFile: false,
   autoAdvanceOnAlbumEnd: true,
   autoSkipErrorAlbums: false,
-  viewMode: "grid",
+  viewMode: "list",
   sidebarCollapsed: false,
   sidebarWidth: 288,
 };
@@ -184,6 +185,7 @@ const PLAYLIST_KNOWN_KEYS = new Set([
   "rotationMode",
   "albumIds",
   "albumTiers",
+  "albumSections",
   "timeSlot",
   "season",
   "referenceLinks",
@@ -514,6 +516,25 @@ export function normalizePlaylistRecord(
     if (Object.keys(cleaned).length > 0) albumTiers = cleaned;
   }
 
+  let albumSections: Record<string, string[]> | undefined;
+  if (isPlainObject(raw.albumSections)) {
+    const cleaned: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(raw.albumSections)) {
+      if (!seen.has(k)) continue;
+      const rawList = Array.isArray(v) ? v : typeof v === "string" ? [v] : [];
+      const unique = Array.from(
+        new Set(
+          rawList
+            .filter((s): s is string => typeof s === "string")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      );
+      if (unique.length > 0) cleaned[k] = unique;
+    }
+    if (Object.keys(cleaned).length > 0) albumSections = cleaned;
+  }
+
   const rawTimeSlot = asOptionalString(raw.timeSlot);
   const timeSlot =
     rawTimeSlot && VALID_TIME_SLOTS.has(rawTimeSlot)
@@ -551,6 +572,7 @@ export function normalizePlaylistRecord(
     rotationMode,
     albumIds,
     albumTiers,
+    albumSections,
     timeSlot,
     season,
     referenceLinks,

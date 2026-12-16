@@ -20,7 +20,6 @@ export function Navbar() {
               <Link href="/features" className="text-slate-400 hover:text-white px-3 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors">Features</Link>
               <Link href="/album" className="text-slate-400 hover:text-teal-400 px-3 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors">Albums</Link>
               <Link href="/vici" className="text-slate-400 hover:text-white px-3 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors">Vici Engine</Link>
-              <Link href="/pricing" className="text-slate-400 hover:text-white px-3 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors">Pricing</Link>
               <Link href="/about" className="text-slate-400 hover:text-white px-3 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors">About</Link>
             </div>
           </div>
