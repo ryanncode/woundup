@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_ALBUM_SETTINGS,
   buildSoundCloudAlbumId,
@@ -15,6 +15,7 @@ import {
   buildSoundCloudEmbedUrl,
   parseSoundCloudInput,
 } from "../soundcloud/widgetApi";
+import { fetchSoundCloudMetadata } from "../soundcloud/metadata";
 import {
   applySinglePlaylistDocument,
   buildSinglePlaylistDocument,
@@ -334,5 +335,64 @@ describe("useAlbumStore SoundCloud & externalLinks actions", () => {
     expect(state.playlists[0].albumIds).toEqual(["sc:artist--sets--demo-tape"]);
     expect(state.currentAlbumId).toBe("sc:artist--sets--demo-tape");
     expect(state.syncNotice).toContain("SoundCloud");
+  });
+});
+
+describe("SoundCloud oEmbed metadata lookup", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("extracts title, artist, and trusted SoundCloud artwork from oEmbed", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        title: "Ambient LP by Some Artist",
+        author_name: "Some Artist",
+        thumbnail_url: "https://i1.sndcdn.com/artworks-xyz-t500x500.jpg",
+      }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const parsed = parseSoundCloudInput(
+      "https://soundcloud.com/some-artist/sets/ambient-lp",
+    )!;
+    const meta = await fetchSoundCloudMetadata(parsed);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://soundcloud.com/oembed?format=json&url=https%3A%2F%2Fsoundcloud.com%2Fsome-artist%2Fsets%2Fambient-lp",
+    );
+    expect(meta).toEqual({
+      title: "Ambient LP",
+      artist: "Some Artist",
+      coverUrl: "https://i1.sndcdn.com/artworks-xyz-t500x500.jpg",
+      source: "oembed",
+    });
+  });
+
+  it("drops untrusted artwork URLs and falls back cleanly on lookup errors", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          title: "Track Name",
+          author_name: "Creator",
+          thumbnail_url: "https://evil.example/tracker.png",
+        }),
+      })),
+    );
+    const parsed = parseSoundCloudInput("https://soundcloud.com/creator/track")!;
+    const meta = await fetchSoundCloudMetadata(parsed);
+    expect(meta.coverUrl).toBeUndefined();
+    expect(meta.title).toBe("Track Name");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 404 })),
+    );
+    const failed = await fetchSoundCloudMetadata(parsed);
+    expect(failed.source).toBe("none");
+    expect(failed.warning).toMatch(/manually/i);
   });
 });

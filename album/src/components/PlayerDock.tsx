@@ -159,6 +159,11 @@ export function PlayerDock({
   const scSoundCountRef = useRef<number>(0);
   const scCurrentIndexRef = useRef<number>(0);
   const scLastTickRef = useRef<number>(0);
+  const scPendingResumeRef = useRef<{
+    trackIndex: number;
+    timeMs: number;
+    startedAtMs: number;
+  } | null>(null);
   const readyRef = useRef(false);
   const verifiedRef = useRef<Set<string>>(new Set());
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -353,8 +358,25 @@ export function PlayerDock({
         }
       | null = null;
 
+    const isSet = isSoundCloudSetUrl(targetAlbum.soundcloudUrl);
+    const initialResumeIdx = isSet
+      ? Math.max(0, Math.floor(callbacksRef.current.resumeTrackIndex))
+      : 0;
+    const initialResumeMs = Math.max(
+      0,
+      Math.floor(callbacksRef.current.resumeTimeSeconds * 1000),
+    );
+    scPendingResumeRef.current =
+      initialResumeIdx > 0 || initialResumeMs > 0
+        ? {
+            trackIndex: initialResumeIdx,
+            timeMs: initialResumeMs,
+            startedAtMs: Date.now(),
+          }
+        : null;
+
     scSoundCountRef.current = 0;
-    scCurrentIndexRef.current = 0;
+    scCurrentIndexRef.current = initialResumeIdx;
     scLastTickRef.current = Date.now();
     readyRef.current = false;
 
@@ -380,11 +402,50 @@ export function PlayerDock({
         widget.bind(eventsRef.READY, () => {
           if (disposed || !widget) return;
           readyRef.current = true;
-          refreshSounds(widget);
+          const pending = scPendingResumeRef.current;
           try {
-            widget.play();
+            widget.getSounds((sounds) => {
+              if (disposed || !widget) return;
+              if (Array.isArray(sounds) && sounds.length > 0) {
+                scSoundCountRef.current = sounds.length;
+              }
+              const target = scPendingResumeRef.current;
+              if (target && isSet && target.trackIndex > 0) {
+                if (
+                  scSoundCountRef.current === 0 ||
+                  target.trackIndex < scSoundCountRef.current
+                ) {
+                  target.startedAtMs = Date.now();
+                  scCurrentIndexRef.current = target.trackIndex;
+                  try {
+                    widget.skip(target.trackIndex);
+                  } catch {
+                    scPendingResumeRef.current = null;
+                  }
+                } else {
+                  scPendingResumeRef.current = null;
+                  scCurrentIndexRef.current = 0;
+                }
+              }
+              try {
+                widget.play();
+              } catch {
+                // ignore autoplay gesture restrictions
+              }
+            });
           } catch {
-            // ignore autoplay gesture restrictions
+            if (pending && isSet && pending.trackIndex > 0) {
+              try {
+                widget.skip(pending.trackIndex);
+              } catch {
+                scPendingResumeRef.current = null;
+              }
+            }
+            try {
+              widget.play();
+            } catch {
+              // ignore autoplay gesture restrictions
+            }
           }
         });
 
@@ -403,12 +464,34 @@ export function PlayerDock({
           }
           try {
             widget.getCurrentSoundIndex((idx) => {
-              if (!disposed && typeof idx === "number" && idx >= 0) {
+              if (disposed || !widget) return;
+              if (typeof idx === "number" && idx >= 0) {
                 scCurrentIndexRef.current = idx;
+              }
+              const pending = scPendingResumeRef.current;
+              if (pending && idx === pending.trackIndex) {
+                scPendingResumeRef.current = null;
+                if (pending.timeMs > 0) {
+                  try {
+                    widget.seekTo(pending.timeMs);
+                  } catch {
+                    // ignore seek failures on restricted tracks
+                  }
+                }
               }
             });
           } catch {
-            // ignore
+            const pending = scPendingResumeRef.current;
+            if (pending && pending.trackIndex === 0) {
+              scPendingResumeRef.current = null;
+              if (pending.timeMs > 0) {
+                try {
+                  widget.seekTo(pending.timeMs);
+                } catch {
+                  // ignore
+                }
+              }
+            }
           }
           const activeAlb = cb.currentAlbum;
           if (activeAlb && !verifiedRef.current.has(activeAlb.id)) {
@@ -425,6 +508,13 @@ export function PlayerDock({
         widget.bind(eventsRef.PLAY_PROGRESS, (progress) => {
           if (disposed || !widget || !progress) return;
           const now = Date.now();
+          const pending = scPendingResumeRef.current;
+          if (pending) {
+            if (pending.trackIndex > 0 && now - pending.startedAtMs < 4000) {
+              return;
+            }
+            scPendingResumeRef.current = null;
+          }
           const elapsedMs = now - scLastTickRef.current;
           if (elapsedMs < 1000) return;
           scLastTickRef.current = now;
@@ -527,6 +617,7 @@ export function PlayerDock({
       scWidgetRef.current = null;
       scSoundCountRef.current = 0;
       scCurrentIndexRef.current = 0;
+      scPendingResumeRef.current = null;
       readyRef.current = false;
     };
   }, [sessionKey, isOnline, provider]);
@@ -626,6 +717,7 @@ export function PlayerDock({
     if (provider === "soundcloud") {
       const widget = scWidgetRef.current;
       if (!widget) return;
+      scPendingResumeRef.current = null;
       if (isSoundCloudSetUrl(currentAlbum?.soundcloudUrl)) {
         widget.prev();
       } else {
@@ -647,6 +739,7 @@ export function PlayerDock({
     if (provider === "soundcloud") {
       const widget = scWidgetRef.current;
       if (!widget) return;
+      scPendingResumeRef.current = null;
       if (isSoundCloudSetUrl(currentAlbum?.soundcloudUrl)) {
         widget.next();
       }

@@ -19,6 +19,7 @@ import {
   type TempoPace,
   type VocalPresence,
 } from "../types/schema";
+import { fetchSoundCloudMetadata } from "../soundcloud/metadata";
 import { parseSoundCloudInput } from "../soundcloud/widgetApi";
 import { fetchYouTubeMetadata } from "../youtube/metadata";
 import {
@@ -156,23 +157,34 @@ export function QuickAddModal({
   async function handleFetchMetadata() {
     setErrorMessage(null);
     setStatusMessage(null);
-    if (!parsedUrl) {
+    if (!parsedUrl && !parsedSc) {
       setErrorMessage(
-        "Paste a valid YouTube / YouTube Music URL or OLAK5uy_ playlist ID first.",
+        "Paste a valid YouTube / YT Music URL, OLAK5uy_ ID, or SoundCloud track/set URL first.",
       );
       return;
     }
 
     setFetching(true);
     try {
-      const meta = await fetchYouTubeMetadata(parsedUrl);
-      if (meta.title) setTitle(meta.title);
-      if (meta.artist) setArtist(meta.artist);
-      if (meta.coverUrl) setCoverUrl(meta.coverUrl);
+      if (parsedUrl) {
+        const meta = await fetchYouTubeMetadata(parsedUrl);
+        if (meta.title) setTitle(meta.title);
+        if (meta.artist) setArtist(meta.artist);
+        if (meta.coverUrl) setCoverUrl(meta.coverUrl);
 
-      setStatusMessage(
-        meta.warning ?? "Loaded metadata via YouTube oEmbed.",
-      );
+        setStatusMessage(
+          meta.warning ?? "Loaded metadata via YouTube oEmbed.",
+        );
+      } else if (parsedSc) {
+        const meta = await fetchSoundCloudMetadata(parsedSc);
+        if (meta.title) setTitle(meta.title);
+        if (meta.artist) setArtist(meta.artist);
+        if (meta.coverUrl) setCoverUrl(meta.coverUrl);
+
+        setStatusMessage(
+          meta.warning ?? "Loaded metadata via SoundCloud oEmbed.",
+        );
+      }
     } finally {
       setFetching(false);
     }
@@ -362,8 +374,8 @@ export function QuickAddModal({
               <button
                 type="button"
                 onClick={handleFetchMetadata}
-                disabled={fetching || !parsedUrl}
-                title="Try keyless YouTube oEmbed lookup"
+                disabled={fetching || (!parsedUrl && !parsedSc)}
+                title="Try keyless YouTube or SoundCloud oEmbed lookup"
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 border border-slate-700 font-bold uppercase shrink-0"
               >
                 {fetching ? (
