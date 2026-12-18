@@ -403,4 +403,52 @@ Intro paragraph line two.
       "Third Child",
     ]);
   });
+
+  it("omits ## and ### headings from playlist notes when they have no prose description", () => {
+    const md = `# Mixed Notes Playlist
+
+Opening mood note.
+
+## Albums Only Group
+* **Artist A – *Album A***
+  https://www.youtube.com/watch?v=aaaaaaaaaaa
+
+## Parent With Prose Child
+
+### Empty Child
+* **Artist B – *Album B***
+  https://www.youtube.com/watch?v=bbbbbbbbbbb
+
+### Described Child
+
+Soft tape saturation anchors this closing stretch.
+
+* **Artist C – *Album C***
+  https://www.youtube.com/watch?v=ccccccccccc
+
+## Empty Parent
+
+### Also Empty
+* **Artist D – *Album D***
+  https://www.youtube.com/watch?v=ddddddddddd
+`;
+
+    const parsed = parseMarkdownPlaylist("mixed-notes.playlist.md", md);
+    expect(parsed.description).toContain("Opening mood note.");
+    expect(parsed.description).not.toContain("## Albums Only Group");
+    expect(parsed.description).not.toContain("### Empty Child");
+    expect(parsed.description).not.toContain("## Empty Parent");
+    expect(parsed.description).not.toContain("### Also Empty");
+    expect(parsed.description).toContain("## Parent With Prose Child");
+    expect(parsed.description).toContain("### Described Child");
+    expect(parsed.description).toContain(
+      "Soft tape saturation anchors this closing stretch.",
+    );
+    // Album subsections are still preserved even when their headings have no prose
+    expect(parsed.sectionOrder).toEqual([
+      "Empty Child",
+      "Described Child",
+      "Also Empty",
+    ]);
+  });
 });

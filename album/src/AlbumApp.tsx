@@ -15,11 +15,14 @@ export function AlbumApp() {
   const checkDiskForExternalChanges = useAlbumStore(
     (s) => s.checkDiskForExternalChanges,
   );
+  const isPlaying = useAlbumStore((s) => s.isPlaying);
+  const keepScreenAwake = useAlbumStore((s) => s.settings.keepScreenAwake);
 
   const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
   const [installPromptAvailable, setInstallPromptAvailable] = useState(false);
   const [swUpdateReady, setSwUpdateReady] = useState(false);
   const waitingWorkerRef = useRef<ServiceWorker | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
 
   useEffect(() => {
     void hydrate();
@@ -116,6 +119,76 @@ export function AlbumApp() {
       cancelled = true;
     };
   }, []);
+
+  // Keep the screen awake while audio is actively playing when enabled
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof document === "undefined" ||
+      !("wakeLock" in navigator)
+    ) {
+      return;
+    }
+
+    const shouldHoldLock = keepScreenAwake && isPlaying;
+    let cancelled = false;
+
+    const releaseWakeLock = () => {
+      const sentinel = wakeLockRef.current;
+      wakeLockRef.current = null;
+      if (sentinel && !sentinel.released) {
+        void sentinel.release().catch(() => {});
+      }
+    };
+
+    const requestWakeLock = () => {
+      if (
+        cancelled ||
+        !shouldHoldLock ||
+        document.visibilityState !== "visible" ||
+        wakeLockRef.current
+      ) {
+        return;
+      }
+      void navigator.wakeLock
+        .request("screen")
+        .then((sentinel) => {
+          if (cancelled) {
+            void sentinel.release().catch(() => {});
+            return;
+          }
+          wakeLockRef.current = sentinel;
+          sentinel.addEventListener("release", () => {
+            if (wakeLockRef.current === sentinel) {
+              wakeLockRef.current = null;
+            }
+          });
+        })
+        .catch(() => {
+          // Browser may reject in battery-saver or unsupported contexts
+        });
+    };
+
+    if (!shouldHoldLock) {
+      releaseWakeLock();
+      return;
+    }
+
+    requestWakeLock();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        requestWakeLock();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      releaseWakeLock();
+    };
+  }, [keepScreenAwake, isPlaying]);
 
   async function handlePromptInstall() {
     const promptEvent = installPromptRef.current;

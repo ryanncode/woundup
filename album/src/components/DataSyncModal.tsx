@@ -610,6 +610,21 @@ export function DataSyncModal({
                   </span>
                 </label>
 
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.keepScreenAwake}
+                    onChange={(e) =>
+                      onUpdateSettings({ keepScreenAwake: e.target.checked })
+                    }
+                    className="accent-teal-500"
+                  />
+                  <span>
+                    Keep screen awake while playing (prevents auto-lock on
+                    supported browsers)
+                  </span>
+                </label>
+
                 <button
                   type="submit"
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"

@@ -127,6 +127,7 @@ export interface AlbumSettings {
   includeHistoryInSyncFile: boolean;
   autoAdvanceOnAlbumEnd: boolean;
   autoSkipErrorAlbums: boolean;
+  keepScreenAwake: boolean;
   viewMode: ViewMode;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
@@ -137,6 +138,7 @@ export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
   includeHistoryInSyncFile: false,
   autoAdvanceOnAlbumEnd: true,
   autoSkipErrorAlbums: false,
+  keepScreenAwake: true,
   viewMode: "list",
   sidebarCollapsed: false,
   sidebarWidth: 288,

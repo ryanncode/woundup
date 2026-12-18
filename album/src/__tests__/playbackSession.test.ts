@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AlbumRecord, GenrePlaylist } from "../types/schema";
+import {
+  DEFAULT_ALBUM_SETTINGS,
+  type AlbumRecord,
+  type GenrePlaylist,
+} from "../types/schema";
 
 const dbMocks = vi.hoisted(() => ({
   putPlaylist: vi.fn(async () => {}),
@@ -159,5 +163,24 @@ describe("playback session switching & playbackNonce", () => {
       activeView: "all",
       selectedPlaylistId: null,
     });
+  });
+
+  it("enables keepScreenAwake by default and records manual markAlbumPlayed events without disturbing playback", async () => {
+    expect(DEFAULT_ALBUM_SETTINGS.keepScreenAwake).toBe(true);
+
+    const beforeAlbumId = useAlbumStore.getState().currentAlbumId;
+    const beforeNonce = useAlbumStore.getState().playbackNonce;
+
+    await useAlbumStore.getState().markAlbumPlayed(alb3.id, "pl_2");
+
+    const next = useAlbumStore.getState();
+    expect(next.currentAlbumId).toBe(beforeAlbumId);
+    expect(next.playbackNonce).toBe(beforeNonce);
+    expect(next.history).toHaveLength(1);
+    expect(next.history[0].albumId).toBe(alb3.id);
+    expect(next.history[0].playlistId).toBe("pl_2");
+    expect(next.history[0].completed).toBe(true);
+    expect(next.syncNotice).toContain(alb3.title);
+    expect(dbMocks.putPlaybackEvent).toHaveBeenCalledTimes(1);
   });
 });

@@ -389,17 +389,17 @@ export function AlbumShell({
           onSelectQueueAlbum={(id) =>
             store.playAlbumFromContext(id, store.rotationPlaylistId)
           }
-          onQuickStartContext={() => {
-            if (store.activeView === "playlist" && selectedPlaylist) {
-              store.startPlaylistRotation(selectedPlaylist.id);
-            } else {
-              store.startCustomRotation(
-                store.albums.map((a) => a.id),
-                undefined,
-                store.activeView === "dusty" ? "dusty-first" : "shuffle",
-              );
-            }
-          }}
+          onQuickStartContext={
+            store.activeView === "history"
+              ? () => {
+                  store.startCustomRotation(
+                    store.albums.map((a) => a.id),
+                    undefined,
+                    "shuffle",
+                  );
+                }
+              : undefined
+          }
         />
 
         {/* Main Workspace (Playlists / Albums / History underneath player) */}
@@ -442,6 +442,7 @@ export function AlbumShell({
               onStartCustomRotation={store.startCustomRotation}
               onPlayAlbum={store.playAlbumFromContext}
               onQueueNext={store.queueAlbumNext}
+              onMarkAlbumPlayed={store.markAlbumPlayed}
               onEditAlbum={openEditAlbum}
               onLinkYouTubeUrl={store.linkAlbumToYouTubeUrl}
               onSetPlaylistAlbumTier={(plId, albId, tier) =>

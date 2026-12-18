@@ -118,6 +118,7 @@ interface PlaylistViewProps {
     subsetAlbumIds?: string[],
   ) => void;
   onQueueNext: (albumId: string) => void;
+  onMarkAlbumPlayed?: (albumId: string, playlistId?: string | null) => void;
   onEditAlbum: (album: AlbumRecord) => void;
   onLinkYouTubeUrl: (
     albumId: string,
@@ -205,6 +206,7 @@ export function PlaylistView({
   onStartCustomRotation,
   onPlayAlbum,
   onQueueNext,
+  onMarkAlbumPlayed,
   onEditAlbum,
   onLinkYouTubeUrl,
   onSetPlaylistAlbumTier,
@@ -2573,6 +2575,17 @@ export function PlaylistView({
                             )
                           }
                           onQueueNext={() => onQueueNext(album.id)}
+                          onMarkPlayed={
+                            onMarkAlbumPlayed
+                              ? () =>
+                                  onMarkAlbumPlayed(
+                                    album.id,
+                                    activeView === "playlist"
+                                      ? playlist?.id
+                                      : null,
+                                  )
+                              : undefined
+                          }
                           onEdit={() => onEditAlbum(album)}
                           onLinkYouTubeUrl={onLinkYouTubeUrl}
                           onCycleTier={

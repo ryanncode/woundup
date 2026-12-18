@@ -916,6 +916,33 @@ function detectSubsectionHeadingLevel(lines: readonly string[]): 2 | 3 {
   return hasH3 ? 3 : hasH2 ? 2 : 2;
 }
 
+function pruneProseLessHeadings(blocks: readonly string[]): string[] {
+  const hasProseAtLevel = new Set<number>();
+  const kept: string[] = [];
+
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    const match = /^(#{2,3})\s+/.exec(block);
+    if (!match) {
+      kept.push(block);
+      hasProseAtLevel.add(2);
+      hasProseAtLevel.add(3);
+      continue;
+    }
+
+    const level = match[1].length;
+    if (hasProseAtLevel.has(level)) {
+      kept.push(block);
+    }
+    // Clear this level and deeper so earlier sibling headings cannot inherit prose after this boundary.
+    for (let lvl = level; lvl <= 3; lvl++) {
+      hasProseAtLevel.delete(lvl);
+    }
+  }
+
+  return kept.reverse();
+}
+
 export function parseMarkdownPlaylist(
   fileName: string,
   rawMarkdown: string,
@@ -1374,10 +1401,12 @@ export function parseMarkdownPlaylist(
     );
   }
 
+  const description = pruneProseLessHeadings(proseBlocks).join("\n\n").trim();
+
   return {
     fileName,
     playlistName: finalName,
-    description: proseBlocks.join("\n\n").trim(),
+    description,
     tags: playlistTags,
     timeSlot,
     season,

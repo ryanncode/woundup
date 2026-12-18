@@ -355,6 +355,7 @@ interface AlbumStoreState {
     status: AlbumLinkStatus,
     errorCode?: number,
   ) => Promise<void>;
+  markAlbumPlayed: (albumId: string, playlistId?: string | null) => Promise<void>;
 
   // Tag Filters & Saved Queries
   setTagFilter: (patch: Partial<TagFilterState>) => void;
@@ -1992,6 +1993,27 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         current.rotationPlaylistId,
       );
     }, AUTO_SKIP_DELAY_MS);
+  },
+
+  markAlbumPlayed: async (albumId, playlistId) => {
+    const album = get().albums.find((a) => a.id === albumId);
+    if (!album) return;
+    const now = new Date().toISOString();
+    const event: PlaybackEvent = {
+      id: generateId("play"),
+      albumId,
+      ...(playlistId ? { playlistId } : {}),
+      startedAt: now,
+      endedAt: now,
+      durationPlayedSeconds: album.durationSeconds ?? 0,
+      completed: true,
+    };
+    set((state) => ({
+      history: [event, ...state.history],
+      syncNotice: `Marked "${album.title}" as played.`,
+    }));
+    await putPlaybackEvent(event);
+    scheduleAutoDiskSync(get, "history");
   },
 
   clearPlaybackHistory: async () => {

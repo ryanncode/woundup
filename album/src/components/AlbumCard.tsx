@@ -60,6 +60,7 @@ interface AlbumCardProps {
   showTierControl?: boolean;
   onPlay: () => void;
   onQueueNext: () => void;
+  onMarkPlayed?: () => void;
   onEdit: () => void;
   onLinkYouTubeUrl?: (
     albumId: string,
@@ -208,6 +209,7 @@ function ExpandedAlbumDetails({
   onMoveTop,
   onMoveBottom,
   onEdit,
+  onMarkPlayed,
   onRemoveFromPlaylist,
   onLinkYouTubeUrl,
   compactLinker = false,
@@ -238,6 +240,7 @@ function ExpandedAlbumDetails({
   onMoveTop?: () => void;
   onMoveBottom?: () => void;
   onEdit?: () => void;
+  onMarkPlayed?: () => void;
   onRemoveFromPlaylist?: () => void;
   onLinkYouTubeUrl?: (
     albumId: string,
@@ -245,6 +248,7 @@ function ExpandedAlbumDetails({
   ) => Promise<{ ok: boolean; error?: string }>;
   compactLinker?: boolean;
 }) {
+  const [justMarkedPlayed, setJustMarkedPlayed] = useState(false);
   const tierMeta = TIER_META[tier];
   const hasProgressionSignals = Boolean(
     album.energy !== undefined ||
@@ -272,6 +276,7 @@ function ExpandedAlbumDetails({
         onRemoveFromPlaylist)) ||
     Boolean(onChangeSection && availableSections && availableSections.length > 0) ||
     (isPlaylistOrderMode && (onMoveTop || onMoveBottom)) ||
+    Boolean(onMarkPlayed) ||
     Boolean(safeSourceUrl);
 
   return (
@@ -556,6 +561,25 @@ function ExpandedAlbumDetails({
               Open Link
             </a>
           )}
+          {onMarkPlayed && (
+            <button
+              type="button"
+              onClick={() => {
+                onMarkPlayed();
+                setJustMarkedPlayed(true);
+                window.setTimeout(() => setJustMarkedPlayed(false), 1600);
+              }}
+              title="Record a completed play (e.g. after listening in native YouTube)"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] transition-colors ${
+                justMarkedPlayed
+                  ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                  : "bg-slate-950 border-slate-800 text-slate-300 hover:border-teal-500/60 hover:text-teal-200"
+              }`}
+            >
+              <Check size={11} />
+              {justMarkedPlayed ? "Played!" : "Mark Played"}
+            </button>
+          )}
           {showRowControls && onRemoveFromPlaylist && (
             <button
               type="button"
@@ -603,6 +627,7 @@ export function AlbumCard({
   showTierControl = false,
   onPlay,
   onQueueNext,
+  onMarkPlayed,
   onEdit,
   onLinkYouTubeUrl,
   onCycleTier,
@@ -831,6 +856,7 @@ export function AlbumCard({
               onMoveTop={onMoveTop}
               onMoveBottom={onMoveBottom}
               onEdit={onEdit}
+              onMarkPlayed={onMarkPlayed}
               onRemoveFromPlaylist={onRemoveFromPlaylist}
               onLinkYouTubeUrl={onLinkYouTubeUrl}
             />
@@ -967,6 +993,7 @@ export function AlbumCard({
             onMoveTop={onMoveTop}
             onMoveBottom={onMoveBottom}
             onChangeSection={onChangeSection}
+            onMarkPlayed={onMarkPlayed}
             onLinkYouTubeUrl={onLinkYouTubeUrl}
             compactLinker
           />
