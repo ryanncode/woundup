@@ -450,6 +450,15 @@ export function AlbumShell({
               onSetPlaylistAlbumRole={(plId, albId, role) =>
                 void store.setPlaylistAlbumRole(plId, albId, role)
               }
+              onSetPlaylistAlbumSection={(plId, albId, sec) =>
+                void store.setPlaylistAlbumSection(plId, albId, sec)
+              }
+              onSetPlaylistAlbumOrder={(plId, nextIds, sectionUpdate) =>
+                void store.setPlaylistAlbumOrder(plId, nextIds, sectionUpdate)
+              }
+              onMovePlaylistSection={(plId, sec, dir) =>
+                void store.movePlaylistSection(plId, sec, dir)
+              }
               onAddExistingToPlaylist={(plId, albId) =>
                 void store.addAlbumToPlaylist(plId, albId)
               }
@@ -546,6 +555,9 @@ export function AlbumShell({
                 description: payload.description,
                 tags: payload.tags,
                 rotationMode: payload.rotationMode,
+                sectionOrder: payload.sectionOrder,
+                sectionRenames: payload.sectionRenames,
+                removedSections: payload.removedSections,
                 timeSlot: payload.timeSlot,
                 season: payload.season,
               });
@@ -555,6 +567,7 @@ export function AlbumShell({
                 description: payload.description,
                 tags: payload.tags,
                 rotationMode: payload.rotationMode,
+                sectionOrder: payload.sectionOrder,
                 timeSlot: payload.timeSlot,
                 season: payload.season,
               });

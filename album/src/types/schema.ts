@@ -87,6 +87,7 @@ export interface GenrePlaylist {
   albumIds: string[];
   albumTiers?: Record<string, RotationTier>;
   albumSections?: Record<string, string[]>;
+  sectionOrder?: string[];
   albumRoles?: Record<string, PlaylistArcRole>;
   albumAxes?: Record<string, string[]>;
   timeSlot?: TimeSlot;
@@ -245,6 +246,7 @@ const PLAYLIST_KNOWN_KEYS = new Set([
   "albumIds",
   "albumTiers",
   "albumSections",
+  "sectionOrder",
   "albumRoles",
   "albumAxes",
   "timeSlot",
@@ -670,6 +672,19 @@ export function normalizePlaylistRecord(
     if (Object.keys(cleaned).length > 0) albumSections = cleaned;
   }
 
+  let sectionOrder: string[] | undefined;
+  if (Array.isArray(raw.sectionOrder)) {
+    const cleanedOrder = Array.from(
+      new Set(
+        raw.sectionOrder
+          .filter((s): s is string => typeof s === "string")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    );
+    if (cleanedOrder.length > 0) sectionOrder = cleanedOrder;
+  }
+
   let albumRoles: Record<string, PlaylistArcRole> | undefined;
   if (isPlainObject(raw.albumRoles)) {
     const cleaned: Record<string, PlaylistArcRole> = {};
@@ -733,6 +748,7 @@ export function normalizePlaylistRecord(
     albumIds,
     albumTiers,
     albumSections,
+    sectionOrder,
     albumRoles,
     albumAxes,
     timeSlot,

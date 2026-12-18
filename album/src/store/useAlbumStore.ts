@@ -20,8 +20,10 @@ import {
 } from "../db/indexedDb";
 import {
   computeAlbumPlaybackStats,
+  getOrderedPlaylistSections,
   getOrphanedAlbums,
   getPlaylistDeletionImpact,
+  reorderPlaylistBySectionOrder,
   type AlbumPlaybackStats,
 } from "../rotation/filter";
 import {
@@ -225,6 +227,7 @@ interface AlbumStoreState {
     tags: string[];
     rotationMode: RotationMode;
     albumIds?: string[];
+    sectionOrder?: string[];
     timeSlot?: TimeSlot;
     season?: SeasonSlot;
     referenceLinks?: ReferenceLink[];
@@ -238,11 +241,15 @@ interface AlbumStoreState {
         | "description"
         | "tags"
         | "rotationMode"
+        | "sectionOrder"
         | "timeSlot"
         | "season"
         | "referenceLinks"
       >
-    >,
+    > & {
+      sectionRenames?: Record<string, string>;
+      removedSections?: string[];
+    },
   ) => Promise<void>;
   deletePlaylist: (
     id: string,
@@ -288,6 +295,21 @@ interface AlbumStoreState {
     playlistId: string,
     albumId: string,
     role?: PlaylistArcRole,
+  ) => Promise<void>;
+  setPlaylistAlbumSection: (
+    playlistId: string,
+    albumId: string,
+    section: string | null,
+  ) => Promise<void>;
+  setPlaylistAlbumOrder: (
+    playlistId: string,
+    nextAlbumIds: string[],
+    sectionUpdate?: { albumId: string; section: string | null },
+  ) => Promise<void>;
+  movePlaylistSection: (
+    playlistId: string,
+    sectionName: string,
+    direction: "up" | "down",
   ) => Promise<void>;
 
   // Albums
@@ -705,6 +727,11 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
   createPlaylist: async (input) => {
     const now = new Date().toISOString();
+    const cleanedSectionOrder = input.sectionOrder
+      ? Array.from(
+          new Set(input.sectionOrder.map((s) => s.trim()).filter(Boolean)),
+        )
+      : [];
     const playlist: GenrePlaylist = {
       id: generateId("pl"),
       name: input.name.trim(),
@@ -712,6 +739,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       tags: normalizeTags(input.tags),
       rotationMode: input.rotationMode,
       albumIds: Array.from(new Set(input.albumIds ?? [])),
+      ...(cleanedSectionOrder.length > 0
+        ? { sectionOrder: cleanedSectionOrder }
+        : {}),
       timeSlot: input.timeSlot,
       season: input.season,
       referenceLinks: sanitizeReferenceLinks(input.referenceLinks),
@@ -732,19 +762,75 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   updatePlaylist: async (id, patch) => {
     const existing = get().playlists.find((p) => p.id === id);
     if (!existing) return;
+
+    const { sectionRenames, removedSections, sectionOrder: patchSectionOrder, ...restPatch } =
+      patch;
+    let nextAlbumSections = existing.albumSections;
+    if (
+      existing.albumSections &&
+      ((sectionRenames && Object.keys(sectionRenames).length > 0) ||
+        (removedSections && removedSections.length > 0))
+    ) {
+      const removedSet = new Set(removedSections ?? []);
+      const rewritten: Record<string, string[]> = {};
+      for (const [albumId, secs] of Object.entries(existing.albumSections)) {
+        const mapped = Array.from(
+          new Set(
+            secs
+              .filter((s) => !removedSet.has(s))
+              .map((s) => (sectionRenames?.[s] ?? s).trim())
+              .filter(Boolean),
+          ),
+        );
+        if (mapped.length > 0) rewritten[albumId] = mapped;
+      }
+      nextAlbumSections =
+        Object.keys(rewritten).length > 0 ? rewritten : undefined;
+    }
+
+    const nextSectionOrder =
+      patchSectionOrder !== undefined
+        ? (() => {
+            const cleaned = Array.from(
+              new Set(patchSectionOrder.map((s) => s.trim()).filter(Boolean)),
+            );
+            return cleaned.length > 0 ? cleaned : undefined;
+          })()
+        : existing.sectionOrder;
+
+    const tempPlaylist: GenrePlaylist = {
+      ...existing,
+      albumSections: nextAlbumSections,
+      sectionOrder: nextSectionOrder,
+    };
+    const nextAlbumIds =
+      patchSectionOrder !== undefined
+        ? reorderPlaylistBySectionOrder(
+            existing.albumIds,
+            tempPlaylist,
+            nextSectionOrder ?? [],
+          )
+        : existing.albumIds;
+
     const updated: GenrePlaylist = {
       ...existing,
-      ...patch,
-      name: patch.name !== undefined ? patch.name.trim() : existing.name,
+      ...restPatch,
+      name: restPatch.name !== undefined ? restPatch.name.trim() : existing.name,
       description:
-        patch.description !== undefined
-          ? patch.description.trim()
+        restPatch.description !== undefined
+          ? restPatch.description.trim()
           : existing.description,
-      tags: patch.tags !== undefined ? normalizeTags(patch.tags) : existing.tags,
+      tags:
+        restPatch.tags !== undefined
+          ? normalizeTags(restPatch.tags)
+          : existing.tags,
       referenceLinks:
-        patch.referenceLinks !== undefined
-          ? sanitizeReferenceLinks(patch.referenceLinks)
+        restPatch.referenceLinks !== undefined
+          ? sanitizeReferenceLinks(restPatch.referenceLinks)
           : existing.referenceLinks,
+      albumSections: nextAlbumSections,
+      sectionOrder: nextSectionOrder,
+      albumIds: nextAlbumIds,
       updatedAt: new Date().toISOString(),
     };
     set((state) => ({
@@ -970,6 +1056,152 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     };
     set((state) => ({
       playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  setPlaylistAlbumSection: async (playlistId, albumId, section) => {
+    const state = get();
+    const pl = state.playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const nextSections: Record<string, string[]> = {
+      ...(pl.albumSections ?? {}),
+    };
+    const existingOrder = getOrderedPlaylistSections(pl, state.albums);
+    const cleanedSection = section ? section.trim() : "";
+
+    let nextSectionOrder = existingOrder;
+    if (cleanedSection) {
+      nextSections[albumId] = [cleanedSection];
+      if (!existingOrder.includes(cleanedSection)) {
+        nextSectionOrder = [cleanedSection, ...existingOrder];
+      }
+    } else {
+      delete nextSections[albumId];
+    }
+
+    const tempPl: GenrePlaylist = {
+      ...pl,
+      albumSections:
+        Object.keys(nextSections).length > 0 ? nextSections : undefined,
+      sectionOrder:
+        nextSectionOrder.length > 0 ? nextSectionOrder : undefined,
+    };
+    const nextAlbumIds = reorderPlaylistBySectionOrder(
+      pl.albumIds,
+      tempPl,
+      nextSectionOrder,
+    );
+    const updated: GenrePlaylist = {
+      ...tempPl,
+      albumIds: nextAlbumIds,
+      updatedAt: new Date().toISOString(),
+    };
+    set((s) => ({
+      playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  setPlaylistAlbumOrder: async (playlistId, nextAlbumIds, sectionUpdate) => {
+    const stateSnapshot = get();
+    const pl = stateSnapshot.playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const existingSet = new Set(pl.albumIds);
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const id of nextAlbumIds) {
+      if (existingSet.has(id) && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    for (const id of pl.albumIds) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+
+    let nextAlbumSections = pl.albumSections;
+    let nextSectionOrder = pl.sectionOrder;
+    if (sectionUpdate && existingSet.has(sectionUpdate.albumId)) {
+      const sectionsCopy: Record<string, string[]> = {
+        ...(pl.albumSections ?? {}),
+      };
+      const cleanedSection = sectionUpdate.section
+        ? sectionUpdate.section.trim()
+        : "";
+      const existingOrder = getOrderedPlaylistSections(pl, stateSnapshot.albums);
+      if (cleanedSection) {
+        sectionsCopy[sectionUpdate.albumId] = [cleanedSection];
+        if (!existingOrder.includes(cleanedSection)) {
+          nextSectionOrder = [cleanedSection, ...existingOrder];
+        }
+      } else {
+        delete sectionsCopy[sectionUpdate.albumId];
+      }
+      nextAlbumSections =
+        Object.keys(sectionsCopy).length > 0 ? sectionsCopy : undefined;
+    }
+
+    const updated: GenrePlaylist = {
+      ...pl,
+      albumIds: ordered,
+      albumSections: nextAlbumSections,
+      ...(nextSectionOrder !== pl.sectionOrder
+        ? {
+            sectionOrder:
+              nextSectionOrder && nextSectionOrder.length > 0
+                ? nextSectionOrder
+                : undefined,
+          }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    set((state) => ({
+      playlists: state.playlists.map((p) => (p.id === playlistId ? updated : p)),
+      rotationQueue:
+        state.rotationPlaylistId === playlistId && pl.rotationMode === "sequential"
+          ? ordered.filter((id) => {
+              const alb = state.albums.find((a) => a.id === id);
+              return alb ? isAlbumPlayable(alb) : false;
+            })
+          : state.rotationQueue,
+    }));
+    await putPlaylist(updated);
+    scheduleAutoDiskSync(get, "library");
+  },
+
+  movePlaylistSection: async (playlistId, sectionName, direction) => {
+    const state = get();
+    const pl = state.playlists.find((p) => p.id === playlistId);
+    if (!pl) return;
+    const ordered = getOrderedPlaylistSections(pl, state.albums);
+    const idx = ordered.indexOf(sectionName);
+    if (idx === -1) return;
+    const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= ordered.length) return;
+    const nextOrder = [...ordered];
+    [nextOrder[idx], nextOrder[targetIdx]] = [
+      nextOrder[targetIdx],
+      nextOrder[idx],
+    ];
+    const nextAlbumIds = reorderPlaylistBySectionOrder(
+      pl.albumIds,
+      pl,
+      nextOrder,
+    );
+    const updated: GenrePlaylist = {
+      ...pl,
+      sectionOrder: nextOrder,
+      albumIds: nextAlbumIds,
+      updatedAt: new Date().toISOString(),
+    };
+    set((s) => ({
+      playlists: s.playlists.map((p) => (p.id === playlistId ? updated : p)),
     }));
     await putPlaylist(updated);
     scheduleAutoDiskSync(get, "library");
@@ -1397,18 +1629,30 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const state = get();
     const pl = state.playlists.find((p) => p.id === playlistId);
     if (!pl || pl.albumIds.length === 0) return;
-    const allowedSet = subsetAlbumIds ? new Set(subsetAlbumIds) : null;
     const albumMap = new Map(state.albums.map((a) => [a.id, a]));
-    const playableIds = pl.albumIds.filter((id) => {
-      if (allowedSet && !allowedSet.has(id)) return false;
+    const sourceIds = subsetAlbumIds
+      ? (() => {
+          const playlistIdSet = new Set(pl.albumIds);
+          const seenSubset = new Set<string>();
+          const orderedSubset: string[] = [];
+          for (const id of subsetAlbumIds) {
+            if (playlistIdSet.has(id) && !seenSubset.has(id)) {
+              seenSubset.add(id);
+              orderedSubset.push(id);
+            }
+          }
+          return orderedSubset;
+        })()
+      : pl.albumIds;
+    const playableIds = sourceIds.filter((id) => {
       const alb = albumMap.get(id);
       return alb ? isAlbumPlayable(alb) : false;
     });
 
     if (playableIds.length === 0) {
       set({
-        syncNotice: allowedSet
-          ? `No linked YouTube albums match your active filter in "${pl.name}".`
+        syncNotice: subsetAlbumIds
+          ? `No linked YouTube albums in the currently displayed view of "${pl.name}".`
           : `No linked YouTube albums in "${pl.name}" yet. Paste URLs on any card to start playing.`,
       });
       return;

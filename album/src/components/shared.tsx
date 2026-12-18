@@ -86,7 +86,7 @@ export const SEASON_LABELS: Record<SeasonSlot, string> = {
   thaw: "Thaw & Bloom (Mar–May)",
   "open-road": "Open Road (May–Jul)",
   haze: "Haze (Aug–Sep)",
-  "dark-academia": "Dark Academia (Sep–Nov)",
+  "dark-academia": "Autumn (Sep–Nov)",
   hearth: "The Hearth (Nov–Dec)",
 };
 

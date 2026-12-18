@@ -51,11 +51,34 @@ export function AlbumApp() {
   }, [setOnlineStatus, checkDiskForExternalChanges]);
 
   useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      !("serviceWorker" in navigator) ||
-      process.env.NODE_ENV === "development"
-    ) {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
+      return;
+    }
+
+    if (process.env.NODE_ENV === "development") {
+      // Unregister any leftover /album/ worker from an earlier local static preview so it cannot serve stale dev chunks.
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) => {
+          for (const reg of registrations) {
+            if (reg.scope.includes("/album/")) {
+              void reg.unregister();
+            }
+          }
+        })
+        .catch(() => {});
+      if ("caches" in window) {
+        void caches
+          .keys()
+          .then((keys) => {
+            for (const key of keys) {
+              if (key.startsWith("woundup-album-")) {
+                void caches.delete(key);
+              }
+            }
+          })
+          .catch(() => {});
+      }
       return;
     }
 

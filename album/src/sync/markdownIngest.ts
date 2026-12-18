@@ -70,6 +70,7 @@ export interface ParsedMarkdownPlaylist {
   timeSlot?: TimeSlot;
   season?: SeasonSlot;
   rotationMode: RotationMode;
+  sectionOrder?: string[];
   items: ParsedMarkdownAlbumItem[];
   referenceLinks: ReferenceLink[];
   warnings: string[];
@@ -886,11 +887,41 @@ function parseTableBlock(
   return { items, consumedAsAlbums: items.length > 0 };
 }
 
+function detectSubsectionHeadingLevel(lines: readonly string[]): 2 | 3 {
+  let inFence = false;
+  let hasH2 = false;
+  let hasH3 = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{2,3})\s+(.+)$/.exec(trimmed);
+    if (!match) continue;
+    const plainH = stripMarkdownFormatting(match[2].trim());
+    if (STRUCTURAL_HEADING_RE.test(plainH)) continue;
+    const isNumberedAlbumHeading =
+      /^\d+\.\s+/.test(plainH) &&
+      splitArtistAndTitle(plainH.replace(/^\d+\.\s+/, "")).artist !==
+        "Unknown Artist";
+    if (isNumberedAlbumHeading) continue;
+
+    if (match[1].length === 2) hasH2 = true;
+    else if (match[1].length === 3) hasH3 = true;
+  }
+
+  return hasH3 ? 3 : hasH2 ? 2 : 2;
+}
+
 export function parseMarkdownPlaylist(
   fileName: string,
   rawMarkdown: string,
 ): ParsedMarkdownPlaylist {
   const lines = rawMarkdown.replace(/\r\n/g, "\n").split("\n");
+  const sectionHeadingLevel = detectSubsectionHeadingLevel(lines);
   const warnings: string[] = [];
   const items: ParsedMarkdownAlbumItem[] = [];
   const referenceLinks: ReferenceLink[] = [];
@@ -976,6 +1007,7 @@ export function parseMarkdownPlaylist(
       lastAlbumItem = null;
       inYouTubeUrlListMode = false;
       recentNumberedItems = [];
+      const headingLevel = headingMatch[1].length;
       const rawH = headingMatch[2].trim();
       const plainH = stripMarkdownFormatting(rawH);
       currentHeading = plainH;
@@ -989,8 +1021,13 @@ export function parseMarkdownPlaylist(
         currentSectionName = undefined;
       } else {
         if (!isNumberedAlbumHeading) {
-          currentSectionName =
-            plainH.replace(/^(?:\d+|[IVX]+)\.\s+/i, "").trim() || plainH;
+          if (headingLevel === sectionHeadingLevel) {
+            currentSectionName =
+              plainH.replace(/^(?:\d+|[IVX]+)\.\s+/i, "").trim() || plainH;
+          } else if (headingLevel < sectionHeadingLevel) {
+            // Higher-level heading (e.g. ## when ### divides sub sections) resets section until next ###
+            currentSectionName = undefined;
+          }
         }
         proseBlocks.push(`${headingMatch[1]} ${plainH}`);
       }
@@ -1304,6 +1341,20 @@ export function parseMarkdownPlaylist(
 
   const finalName = playlistName || titleCaseFromFilename(fileName);
   const { timeSlot, season } = detectTimeSlotAndSeason(fileName, finalName);
+
+  // Capture section order before deduplication mutates merged multi-section items in place.
+  const sectionOrder: string[] = [];
+  const seenSections = new Set<string>();
+  for (const it of items) {
+    for (const sec of it.sections ?? []) {
+      const cleaned = sec.trim();
+      if (cleaned && !seenSections.has(cleaned)) {
+        seenSections.add(cleaned);
+        sectionOrder.push(cleaned);
+      }
+    }
+  }
+
   const dedupedItems = dedupeItems(items);
 
   const fileSlugTag = normalizeTag(
@@ -1331,6 +1382,7 @@ export function parseMarkdownPlaylist(
     timeSlot,
     season,
     rotationMode: "sequential",
+    ...(sectionOrder.length > 0 ? { sectionOrder } : {}),
     items: dedupedItems,
     referenceLinks,
     warnings,
@@ -1347,6 +1399,27 @@ export function parsedMarkdownToRecords(
   const albums: AlbumRecord[] = [];
   const albumIds: string[] = [];
   const albumSections: Record<string, string[]> = {};
+  const activeItemSections = new Set<string>();
+  for (const item of parsed.items) {
+    if (!item.selected) continue;
+    for (const sec of item.sections ?? []) {
+      const cleaned = sec.trim();
+      if (cleaned) activeItemSections.add(cleaned);
+    }
+  }
+  const sectionOrder: string[] = [];
+  const seenSections = new Set<string>();
+  for (const rawSec of parsed.sectionOrder ?? []) {
+    const cleaned = rawSec.trim();
+    if (
+      cleaned &&
+      activeItemSections.has(cleaned) &&
+      !seenSections.has(cleaned)
+    ) {
+      seenSections.add(cleaned);
+      sectionOrder.push(cleaned);
+    }
+  }
   const albumRoles: Record<string, PlaylistArcRole> = {};
   const albumAxes: Record<string, string[]> = {};
 
@@ -1403,6 +1476,13 @@ export function parsedMarkdownToRecords(
       albumSections[id] = Array.from(
         new Set([...(albumSections[id] ?? []), ...item.sections]),
       );
+      for (const sec of item.sections) {
+        const cleaned = sec.trim();
+        if (cleaned && !seenSections.has(cleaned)) {
+          seenSections.add(cleaned);
+          sectionOrder.push(cleaned);
+        }
+      }
     }
     if (item.arcRole) {
       albumRoles[id] = item.arcRole;
@@ -1421,6 +1501,7 @@ export function parsedMarkdownToRecords(
     rotationMode: parsed.rotationMode,
     albumIds,
     ...(Object.keys(albumSections).length > 0 ? { albumSections } : {}),
+    ...(sectionOrder.length > 0 ? { sectionOrder } : {}),
     ...(Object.keys(albumRoles).length > 0 ? { albumRoles } : {}),
     ...(Object.keys(albumAxes).length > 0 ? { albumAxes } : {}),
     timeSlot: parsed.timeSlot,

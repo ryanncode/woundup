@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { stepLiveReorder, type RowBox } from "../rotation/dragReorder";
+import {
+  findSectionForAlbum,
+  stepLiveCrossSectionReorder,
+  stepLiveReorder,
+  type DragSectionGroup,
+  type RowBox,
+} from "../rotation/dragReorder";
 
 describe("stepLiveReorder", () => {
   it("moves an item up or down when crossing neighbor midpoints", () => {
@@ -59,5 +65,80 @@ describe("stepLiveReorder", () => {
 
     // Must NOT swap back at y=130!
     expect(stepLiveReorder(swapped, "a", 130, afterRects)).toEqual(["a", "b"]);
+  });
+});
+
+describe("stepLiveCrossSectionReorder", () => {
+  it("drags an album across an empty section, through another section, into Back Catalogue, and back up without leaving the first header", () => {
+    const initialGroups: DragSectionGroup[] = [
+      { key: "Opening", albumIds: ["a1", "a2"] },
+      { key: "Empty Mid", albumIds: [] },
+      { key: "Peak", albumIds: ["a3"] },
+      { key: "__back_catalogue__", albumIds: [] },
+    ];
+
+    const sectionRects = new Map<string, RowBox>([
+      ["Opening", { top: 0, bottom: 36, height: 36 }],
+      ["Empty Mid", { top: 140, bottom: 176, height: 36 }],
+      ["Peak", { top: 240, bottom: 276, height: 36 }],
+      ["__back_catalogue__", { top: 340, bottom: 376, height: 36 }],
+    ]);
+    const albumRects = new Map<string, RowBox>([
+      ["a1", { top: 44, bottom: 84, height: 40 }],
+      ["a2", { top: 92, bottom: 132, height: 40 }],
+      ["a3", { top: 284, bottom: 324, height: 40 }],
+    ]);
+
+    // Drag a2 down across "Empty Mid" header (176 - 18 = 158)
+    const intoEmpty = stepLiveCrossSectionReorder(
+      initialGroups,
+      "a2",
+      165,
+      albumRects,
+      sectionRects,
+    );
+    expect(intoEmpty.changed).toBe(true);
+    expect(intoEmpty.groups).toEqual([
+      { key: "Opening", albumIds: ["a1"] },
+      { key: "Empty Mid", albumIds: ["a2"] },
+      { key: "Peak", albumIds: ["a3"] },
+      { key: "__back_catalogue__", albumIds: [] },
+    ]);
+    expect(findSectionForAlbum(intoEmpty.groups, "a2")).toBe("Empty Mid");
+
+    // Drag a2 straight through "Peak", past a3, and into Back Catalogue (376 - 18 = 358)
+    const intoBackCat = stepLiveCrossSectionReorder(
+      initialGroups,
+      "a2",
+      365,
+      albumRects,
+      sectionRects,
+    );
+    expect(intoBackCat.changed).toBe(true);
+    expect(intoBackCat.groups).toEqual([
+      { key: "Opening", albumIds: ["a1"] },
+      { key: "Empty Mid", albumIds: [] },
+      { key: "Peak", albumIds: ["a3"] },
+      { key: "__back_catalogue__", albumIds: ["a2"] },
+    ]);
+    expect(findSectionForAlbum(intoBackCat.groups, "a2")).toBe(
+      "__back_catalogue__",
+    );
+
+    // Drag a2 back up past "Peak" and "Empty Mid" right above "Opening" header -> stays clamped inside Opening
+    const clampedTop = stepLiveCrossSectionReorder(
+      intoBackCat.groups,
+      "a2",
+      -50,
+      albumRects,
+      sectionRects,
+    );
+    expect(clampedTop.groups).toEqual([
+      { key: "Opening", albumIds: ["a2", "a1"] },
+      { key: "Empty Mid", albumIds: [] },
+      { key: "Peak", albumIds: ["a3"] },
+      { key: "__back_catalogue__", albumIds: [] },
+    ]);
+    expect(findSectionForAlbum(clampedTop.groups, "a2")).toBe("Opening");
   });
 });

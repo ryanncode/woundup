@@ -436,9 +436,19 @@ export const EMPTY_PLAYLIST_ALBUM_FILTER: PlaylistAlbumFilterCriteria = {
   playability: "all",
 };
 
+export const BACK_CATALOGUE_SECTION = "__back_catalogue__";
+export const BACK_CATALOGUE_LABEL = "Back Catalogue";
+
 export interface PlaylistSectionFacet {
   section: string;
   count: number;
+}
+
+export interface PlaylistSectionGroup {
+  key: string;
+  label: string;
+  isBackCatalogue: boolean;
+  albums: AlbumRecord[];
 }
 
 export function toggleFilterValue<T>(list: readonly T[], item: T): T[] {
@@ -462,28 +472,176 @@ export function countActivePlaylistAlbumFilters(
   );
 }
 
-/** Collects playlist subsections in order of appearance along with album counts. */
+/**
+ * Returns the playlist's ordered sub section names.
+ * Explicit `playlist.sectionOrder` comes first (preserving empty user-created sections),
+ * followed by any additional section names found on playlist albums in appearance order.
+ */
+export function getOrderedPlaylistSections(
+  playlist: GenrePlaylist,
+  albums?: AlbumRecord[],
+): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  for (const raw of playlist.sectionOrder ?? []) {
+    const sec = raw.trim();
+    if (sec && !seen.has(sec)) {
+      seen.add(sec);
+      ordered.push(sec);
+    }
+  }
+
+  const sectionsMap = playlist.albumSections;
+  if (sectionsMap) {
+    const validIds = albums ? new Set(albums.map((a) => a.id)) : null;
+    for (const albumId of playlist.albumIds) {
+      if (validIds && !validIds.has(albumId)) continue;
+      for (const raw of sectionsMap[albumId] ?? []) {
+        const sec = raw.trim();
+        if (sec && !seen.has(sec)) {
+          seen.add(sec);
+          ordered.push(sec);
+        }
+      }
+    }
+  }
+
+  return ordered;
+}
+
+/** Returns an album's primary section name for divider grouping, or null for Back Catalogue. */
+export function getAlbumPrimarySection(
+  albumId: string,
+  playlist: GenrePlaylist,
+  orderedSections: readonly string[],
+): string | null {
+  const rawAssigned = playlist.albumSections?.[albumId] ?? [];
+  if (rawAssigned.length === 0) return null;
+  const assignedSet = new Set(
+    rawAssigned.map((s) => s.trim()).filter(Boolean),
+  );
+  for (const sec of orderedSections) {
+    if (assignedSet.has(sec)) return sec;
+  }
+  return null;
+}
+
+/** Reorders album IDs stably by sectionOrder with Back Catalogue pinned at the end. */
+export function reorderPlaylistBySectionOrder(
+  albumIds: readonly string[],
+  playlist: GenrePlaylist,
+  nextSectionOrder: readonly string[],
+): string[] {
+  const buckets = new Map<string, string[]>();
+  for (const sec of nextSectionOrder) {
+    buckets.set(sec, []);
+  }
+  const backCatalogue: string[] = [];
+
+  for (const albumId of albumIds) {
+    const primary = getAlbumPrimarySection(albumId, playlist, nextSectionOrder);
+    if (primary && buckets.has(primary)) {
+      buckets.get(primary)!.push(albumId);
+    } else {
+      backCatalogue.push(albumId);
+    }
+  }
+
+  const ordered: string[] = [];
+  for (const sec of nextSectionOrder) {
+    ordered.push(...(buckets.get(sec) ?? []));
+  }
+  ordered.push(...backCatalogue);
+  return ordered;
+}
+
+/** Groups albums into ordered sub section dividers with Back Catalogue appended at the end. */
+export function groupPlaylistAlbumsBySection(
+  playlist: GenrePlaylist,
+  albumsToGroup: AlbumRecord[],
+  options?: { includeEmptySections?: boolean; allPlaylistAlbums?: AlbumRecord[] },
+): {
+  groups: PlaylistSectionGroup[];
+  orderedSections: string[];
+  backCatalogueCount: number;
+} {
+  const orderedSections = getOrderedPlaylistSections(
+    playlist,
+    options?.allPlaylistAlbums ?? albumsToGroup,
+  );
+  const buckets = new Map<string, AlbumRecord[]>();
+  for (const sec of orderedSections) {
+    buckets.set(sec, []);
+  }
+  const backCatalogue: AlbumRecord[] = [];
+
+  for (const album of albumsToGroup) {
+    const primary = getAlbumPrimarySection(album.id, playlist, orderedSections);
+    if (primary && buckets.has(primary)) {
+      buckets.get(primary)!.push(album);
+    } else {
+      backCatalogue.push(album);
+    }
+  }
+
+  const includeEmpty = options?.includeEmptySections ?? false;
+  const groups: PlaylistSectionGroup[] = [];
+  for (const sec of orderedSections) {
+    const list = buckets.get(sec) ?? [];
+    if (list.length > 0 || includeEmpty) {
+      groups.push({
+        key: sec,
+        label: sec,
+        isBackCatalogue: false,
+        albums: list,
+      });
+    }
+  }
+
+  if (backCatalogue.length > 0) {
+    groups.push({
+      key: BACK_CATALOGUE_SECTION,
+      label: BACK_CATALOGUE_LABEL,
+      isBackCatalogue: true,
+      albums: backCatalogue,
+    });
+  }
+
+  return {
+    groups,
+    orderedSections,
+    backCatalogueCount: backCatalogue.length,
+  };
+}
+
+/** Collects playlist subsections in display order along with album counts. */
 export function collectPlaylistSectionFacets(
   playlist: GenrePlaylist,
   albums: AlbumRecord[],
 ): PlaylistSectionFacet[] {
-  const sectionsMap = playlist.albumSections;
-  if (!sectionsMap) return [];
-  const validIds = new Set(albums.map((a) => a.id));
+  const orderedSections = getOrderedPlaylistSections(playlist, albums);
   const counts = new Map<string, number>();
+  for (const sec of orderedSections) {
+    counts.set(sec, 0);
+  }
 
-  for (const albumId of playlist.albumIds) {
-    if (!validIds.has(albumId)) continue;
-    for (const rawSection of sectionsMap[albumId] ?? []) {
-      const sec = rawSection.trim();
-      if (!sec) continue;
-      counts.set(sec, (counts.get(sec) ?? 0) + 1);
+  const sectionsMap = playlist.albumSections;
+  if (sectionsMap) {
+    const validIds = new Set(albums.map((a) => a.id));
+    for (const albumId of playlist.albumIds) {
+      if (!validIds.has(albumId)) continue;
+      for (const rawSection of sectionsMap[albumId] ?? []) {
+        const sec = rawSection.trim();
+        if (!sec || !counts.has(sec)) continue;
+        counts.set(sec, (counts.get(sec) ?? 0) + 1);
+      }
     }
   }
 
-  return Array.from(counts.entries()).map(([section, count]) => ({
+  return orderedSections.map((section) => ({
     section,
-    count,
+    count: counts.get(section) ?? 0,
   }));
 }
 
@@ -495,6 +653,10 @@ export function filterPlaylistAlbums(
 ): AlbumRecord[] {
   const search = (criteria.searchText ?? "").trim().toLowerCase();
   const sections = new Set(criteria.sections ?? []);
+  const orderedSections =
+    sections.size > 0
+      ? getOrderedPlaylistSections(playlist, playlistAlbums)
+      : [];
   const tags = (criteria.tags ?? []).map(normalizeTag).filter(Boolean);
   const tagMatchMode = criteria.tagMatchMode ?? "all";
   const tiers = new Set(criteria.tiers ?? []);
@@ -505,11 +667,14 @@ export function filterPlaylistAlbums(
 
   return playlistAlbums.filter((album) => {
     const albumSections = playlist.albumSections?.[album.id] ?? [];
-    if (
-      sections.size > 0 &&
-      !albumSections.some((sec) => sections.has(sec))
-    ) {
-      return false;
+    if (sections.size > 0) {
+      const wantsBackCatalogue = sections.has(BACK_CATALOGUE_SECTION);
+      const isBackCatalogue =
+        getAlbumPrimarySection(album.id, playlist, orderedSections) === null;
+      const matchesNamedSection = albumSections.some((sec) => sections.has(sec));
+      if (!matchesNamedSection && !(wantsBackCatalogue && isBackCatalogue)) {
+        return false;
+      }
     }
 
     if (tags.length > 0) {

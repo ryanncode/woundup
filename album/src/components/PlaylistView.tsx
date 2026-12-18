@@ -2,6 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
   ArrowUpDown,
   Check,
   Clock,
@@ -9,6 +12,7 @@ import {
   Disc3,
   ExternalLink,
   FileText,
+  Layers,
   LayoutGrid,
   Link2,
   List,
@@ -24,19 +28,30 @@ import {
   X,
 } from "lucide-react";
 import {
+  BACK_CATALOGUE_LABEL,
+  BACK_CATALOGUE_SECTION,
   EMPTY_PLAYLIST_ALBUM_FILTER,
   collectPlaylistSectionFacets,
   collectTagFacets,
   countActivePlaylistAlbumFilters,
   filterAlbums,
   filterPlaylistAlbums,
+  getAlbumPrimarySection,
+  getOrderedPlaylistSections,
   getOrphanedAlbums,
+  groupPlaylistAlbumsBySection,
   toggleFilterValue,
   type AlbumPlaybackStats,
   type PlaylistAlbumFilterCriteria,
   type PlaylistAlbumPlayability,
 } from "../rotation/filter";
-import { stepLiveReorder, type RowBox } from "../rotation/dragReorder";
+import {
+  findSectionForAlbum,
+  stepLiveCrossSectionReorder,
+  stepLiveReorder,
+  type DragSectionGroup,
+  type RowBox,
+} from "../rotation/dragReorder";
 import type { ActiveView, TagFilterState } from "../store/useAlbumStore";
 import {
   isAlbumPlayable,
@@ -118,6 +133,21 @@ interface PlaylistViewProps {
     albumId: string,
     role?: PlaylistArcRole,
   ) => void;
+  onSetPlaylistAlbumSection?: (
+    playlistId: string,
+    albumId: string,
+    section: string | null,
+  ) => void;
+  onSetPlaylistAlbumOrder?: (
+    playlistId: string,
+    nextAlbumIds: string[],
+    sectionUpdate?: { albumId: string; section: string | null },
+  ) => void;
+  onMovePlaylistSection?: (
+    playlistId: string,
+    sectionName: string,
+    direction: "up" | "down",
+  ) => void;
   onAddExistingToPlaylist: (playlistId: string, albumId: string) => void;
   onRemoveFromPlaylist: (playlistId: string, albumId: string) => void;
   onMovePlaylistAlbum: (
@@ -179,6 +209,9 @@ export function PlaylistView({
   onLinkYouTubeUrl,
   onSetPlaylistAlbumTier,
   onSetPlaylistAlbumRole,
+  onSetPlaylistAlbumSection,
+  onSetPlaylistAlbumOrder,
+  onMovePlaylistSection,
   onAddExistingToPlaylist,
   onRemoveFromPlaylist,
   onMovePlaylistAlbum,
@@ -193,7 +226,13 @@ export function PlaylistView({
   onOpenImport,
   onOpenMarkdownImport,
 }: PlaylistViewProps) {
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragState, setDragState] = useState<{
+    scopeKey: string;
+    albumId: string;
+  } | null>(null);
+  const [dragOverSectionKey, setDragOverSectionKey] = useState<string | null>(
+    null,
+  );
   const [showAddExisting, setShowAddExisting] = useState(false);
   const [onlyUnlinked, setOnlyUnlinked] = useState(false);
   const [playlistFiltersOpen, setPlaylistFiltersOpen] = useState(false);
@@ -203,21 +242,45 @@ export function PlaylistView({
   const [copiedMissing, setCopiedMissing] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [confirmClean, setConfirmClean] = useState(false);
+  const [selectedSectionState, setSelectedSectionState] = useState<{
+    playlistId: string | null;
+    section: string | null;
+  }>({ playlistId: null, section: null });
+  const [showSectionDividers, setShowSectionDividers] = useState(true);
   const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
-  const [dragSession, setDragSession] = useState<{
-    playlistId: string;
-    albumId: string;
-    startIndex: number;
-    orderedIds: string[];
-  } | null>(null);
+  const [dragSession, setDragSession] = useState<
+    | {
+        mode: "flat";
+        playlistId: string;
+        scopeKey: string;
+        albumId: string;
+        startIndex: number;
+        orderedIds: string[];
+        fullAlbumIds: string[];
+      }
+    | {
+        mode: "grouped";
+        playlistId: string;
+        albumId: string;
+        startSectionKey: string;
+        startFlatIds: string[];
+        groups: DragSectionGroup[];
+      }
+    | null
+  >(null);
 
   const rowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const sectionHeaderElementsRef = useRef<Map<string, HTMLDivElement>>(
+    new Map(),
+  );
   const dragSessionRef = useRef<typeof dragSession>(null);
   const suppressRowClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
+  const onSetPlaylistAlbumOrderRef = useRef(onSetPlaylistAlbumOrder);
   const onMovePlaylistAlbumRef = useRef(onMovePlaylistAlbum);
 
   useEffect(() => {
+    onSetPlaylistAlbumOrderRef.current = onSetPlaylistAlbumOrder;
     onMovePlaylistAlbumRef.current = onMovePlaylistAlbum;
   });
 
@@ -241,6 +304,47 @@ export function PlaylistView({
         window.scrollBy(0, -14);
       } else if (ev.clientY > window.innerHeight - 64) {
         window.scrollBy(0, 14);
+      }
+
+      if (session.mode === "grouped") {
+        const albumRects = new Map<string, RowBox>();
+        const sectionRects = new Map<string, RowBox>();
+        for (const group of session.groups) {
+          const headerEl = sectionHeaderElementsRef.current.get(group.key);
+          if (headerEl) {
+            const r = headerEl.getBoundingClientRect();
+            sectionRects.set(group.key, {
+              top: r.top,
+              bottom: r.bottom,
+              height: r.height,
+            });
+          }
+          for (const id of group.albumIds) {
+            const el = rowElementsRef.current.get(id);
+            if (el) {
+              const r = el.getBoundingClientRect();
+              albumRects.set(id, {
+                top: r.top,
+                bottom: r.bottom,
+                height: r.height,
+              });
+            }
+          }
+        }
+
+        const { groups: nextGroups, changed } = stepLiveCrossSectionReorder(
+          session.groups,
+          session.albumId,
+          ev.clientY,
+          albumRects,
+          sectionRects,
+        );
+        if (!changed) return;
+
+        const updated = { ...session, groups: nextGroups };
+        dragSessionRef.current = updated;
+        setDragSession(updated);
+        return;
       }
 
       const rectsById = new Map<string, RowBox>();
@@ -285,8 +389,51 @@ export function PlaylistView({
       scheduleClearClickSuppression();
       setDragSession(null);
       if (!session) return;
+
+      if (session.mode === "grouped") {
+        const finalSectionKey = findSectionForAlbum(
+          session.groups,
+          session.albumId,
+        );
+        const nextFullIds = session.groups.flatMap((g) => g.albumIds);
+        const sectionChanged =
+          finalSectionKey !== null &&
+          finalSectionKey !== session.startSectionKey;
+        const orderChanged =
+          nextFullIds.length !== session.startFlatIds.length ||
+          nextFullIds.some((id, i) => id !== session.startFlatIds[i]);
+        if (!sectionChanged && !orderChanged) return;
+
+        onSetPlaylistAlbumOrderRef.current?.(
+          session.playlistId,
+          nextFullIds,
+          sectionChanged && finalSectionKey
+            ? {
+                albumId: session.albumId,
+                section:
+                  finalSectionKey === BACK_CATALOGUE_SECTION
+                    ? null
+                    : finalSectionKey,
+              }
+            : undefined,
+        );
+        return;
+      }
+
       const finalIndex = session.orderedIds.indexOf(session.albumId);
-      if (finalIndex !== -1 && finalIndex !== session.startIndex) {
+      if (finalIndex === -1 || finalIndex === session.startIndex) return;
+
+      if (onSetPlaylistAlbumOrderRef.current) {
+        const subsetSet = new Set(session.orderedIds);
+        let cursor = 0;
+        const nextFullIds = session.fullAlbumIds.map((id) => {
+          if (!subsetSet.has(id)) return id;
+          const replacement = session.orderedIds[cursor];
+          cursor += 1;
+          return replacement ?? id;
+        });
+        onSetPlaylistAlbumOrderRef.current(session.playlistId, nextFullIds);
+      } else {
         onMovePlaylistAlbumRef.current(
           session.playlistId,
           session.startIndex,
@@ -322,9 +469,11 @@ export function PlaylistView({
   function startPointerDrag(
     e: React.PointerEvent<HTMLButtonElement>,
     playlistId: string,
+    scopeKey: string,
     albumId: string,
     startIndex: number,
-    albumIds: string[],
+    scopeAlbumIds: string[],
+    fullAlbumIds: string[],
   ) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
@@ -335,13 +484,63 @@ export function PlaylistView({
     }
     suppressRowClickRef.current = true;
     const initialSession = {
+      mode: "flat" as const,
       playlistId,
+      scopeKey,
       albumId,
       startIndex,
-      orderedIds: [...albumIds],
+      orderedIds: [...scopeAlbumIds],
+      fullAlbumIds: [...fullAlbumIds],
     };
     dragSessionRef.current = initialSession;
     setDragSession(initialSession);
+  }
+
+  function startGroupedPointerDrag(
+    e: React.PointerEvent<HTMLButtonElement>,
+    playlistId: string,
+    albumId: string,
+    startSectionKey: string,
+    initialGroups: DragSectionGroup[],
+  ) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (suppressTimerRef.current !== null) {
+      window.clearTimeout(suppressTimerRef.current);
+      suppressTimerRef.current = null;
+    }
+    suppressRowClickRef.current = true;
+    const groupsWithBackCat = initialGroups.some(
+      (g) => g.key === BACK_CATALOGUE_SECTION,
+    )
+      ? initialGroups.map((g) => ({ key: g.key, albumIds: [...g.albumIds] }))
+      : [
+          ...initialGroups.map((g) => ({
+            key: g.key,
+            albumIds: [...g.albumIds],
+          })),
+          { key: BACK_CATALOGUE_SECTION, albumIds: [] },
+        ];
+    const initialSession = {
+      mode: "grouped" as const,
+      playlistId,
+      albumId,
+      startSectionKey,
+      startFlatIds: groupsWithBackCat.flatMap((g) => g.albumIds),
+      groups: groupsWithBackCat,
+    };
+    dragSessionRef.current = initialSession;
+    setDragSession(initialSession);
+  }
+
+  function handleSectionHeaderClick(sectionKey: string) {
+    if (dragSessionRef.current || suppressRowClickRef.current) return;
+    setPlaylistAlbumFilter((prev) => ({
+      ...prev,
+      sections: [],
+    }));
+    setSelectedSection(sectionKey);
   }
 
   const selectionScope =
@@ -376,6 +575,14 @@ export function PlaylistView({
       .filter((a): a is AlbumRecord => Boolean(a));
   }, [activeView, playlist, albumMap]);
 
+  const playlistOrderedSections = useMemo(
+    () =>
+      activeView === "playlist" && playlist
+        ? getOrderedPlaylistSections(playlist, albums)
+        : [],
+    [activeView, playlist, albums],
+  );
+
   const playlistSectionFacets = useMemo(
     () =>
       activeView === "playlist" && playlist
@@ -384,44 +591,129 @@ export function PlaylistView({
     [activeView, playlist, albums],
   );
 
+  const playlistGroupedAll = useMemo(
+    () =>
+      activeView === "playlist" && playlist
+        ? groupPlaylistAlbumsBySection(playlist, playlistRawAlbums, {
+            includeEmptySections: true,
+            allPlaylistAlbums: albums,
+          })
+        : { groups: [], orderedSections: [], backCatalogueCount: 0 },
+    [activeView, playlist, playlistRawAlbums, albums],
+  );
+
+  const activePlaylistId = activeView === "playlist" ? playlist?.id ?? null : null;
+  const selectedSection =
+    activePlaylistId && selectedSectionState.playlistId === activePlaylistId
+      ? selectedSectionState.section
+      : null;
+
+  function setSelectedSection(
+    section: string | null | ((prev: string | null) => string | null),
+  ) {
+    if (!activePlaylistId) return;
+    setSelectedSectionState((prev) => {
+      const current = prev.playlistId === activePlaylistId ? prev.section : null;
+      const next = typeof section === "function" ? section(current) : section;
+      return { playlistId: activePlaylistId, section: next };
+    });
+  }
+
+  function reorderSubsetInFullPlaylist(
+    fullIds: string[],
+    scopeIds: string[],
+    fromLocal: number,
+    toLocal: number,
+  ): string[] {
+    if (toLocal < 0 || toLocal >= scopeIds.length || fromLocal === toLocal) {
+      return fullIds;
+    }
+    const nextScope = [...scopeIds];
+    const [moved] = nextScope.splice(fromLocal, 1);
+    nextScope.splice(toLocal, 0, moved);
+    const subsetSet = new Set(scopeIds);
+    let cursor = 0;
+    return fullIds.map((id) => {
+      if (!subsetSet.has(id)) return id;
+      const replacement = nextScope[cursor];
+      cursor += 1;
+      return replacement ?? id;
+    });
+  }
+
+  const effectiveSelectedSection =
+    activeView === "playlist" &&
+    selectedSection &&
+    (selectedSection === BACK_CATALOGUE_SECTION ||
+      playlistOrderedSections.includes(selectedSection))
+      ? selectedSection
+      : null;
+
+  const hasAnySectionsOrBackCatalogue =
+    playlistOrderedSections.length > 0 ||
+    playlistGroupedAll.backCatalogueCount > 0;
+
+  // Filters inside a selected sub section apply strictly to that sub section's albums
+  const sectionScopedAlbums = useMemo(() => {
+    if (activeView !== "playlist" || !playlist) return [];
+    if (!effectiveSelectedSection) return playlistRawAlbums;
+    return filterPlaylistAlbums(
+      playlist,
+      playlistRawAlbums,
+      { sections: [effectiveSelectedSection] },
+      statsMap,
+    );
+  }, [activeView, playlist, playlistRawAlbums, effectiveSelectedSection, statsMap]);
+
   const playlistTagFacets = useMemo(
     () =>
-      activeView === "playlist" ? collectTagFacets(playlistRawAlbums, []) : [],
-    [activeView, playlistRawAlbums],
+      activeView === "playlist"
+        ? collectTagFacets(sectionScopedAlbums, [])
+        : [],
+    [activeView, sectionScopedAlbums],
   );
 
   const playlistKinds = useMemo(() => {
     const present = new Set<AlbumKind>();
-    for (const alb of playlistRawAlbums) {
+    for (const alb of sectionScopedAlbums) {
       present.add(alb.kind ?? "album");
     }
     return Array.from(present);
-  }, [playlistRawAlbums]);
+  }, [sectionScopedAlbums]);
 
   const playlistArcRoles = useMemo(() => {
     if (activeView !== "playlist" || !playlist?.albumRoles) return [];
     const present = new Set<PlaylistArcRole>();
-    for (const alb of playlistRawAlbums) {
+    for (const alb of sectionScopedAlbums) {
       const r = playlist.albumRoles[alb.id];
       if (r) present.add(r);
     }
     return Array.from(present);
-  }, [activeView, playlist, playlistRawAlbums]);
+  }, [activeView, playlist, sectionScopedAlbums]);
 
   const playlistPaces = useMemo(() => {
     const present = new Set<TempoPace>();
-    for (const alb of playlistRawAlbums) {
+    for (const alb of sectionScopedAlbums) {
       if (alb.pace) present.add(alb.pace);
     }
     return Array.from(present);
-  }, [playlistRawAlbums]);
+  }, [sectionScopedAlbums]);
 
-  const activePlaylistFilterCount =
-    countActivePlaylistAlbumFilters(playlistAlbumFilter);
+  const activeSubFilterCount = countActivePlaylistAlbumFilters({
+    ...playlistAlbumFilter,
+    sections: effectiveSelectedSection ? [] : playlistAlbumFilter.sections,
+  });
+  const isSubFiltered = activeView === "playlist" && activeSubFilterCount > 0;
   const isPlaylistFiltered =
-    activeView === "playlist" && activePlaylistFilterCount > 0;
+    activeView === "playlist" &&
+    (effectiveSelectedSection !== null || activeSubFilterCount > 0);
 
   function resetPlaylistAlbumFilters() {
+    setPlaylistAlbumFilter(EMPTY_PLAYLIST_ALBUM_FILTER);
+  }
+
+  function returnToFullPlaylist() {
+    setSelectedSection(null);
     setPlaylistAlbumFilter(EMPTY_PLAYLIST_ALBUM_FILTER);
   }
 
@@ -429,8 +721,13 @@ export function PlaylistView({
     if (activeView === "playlist" && playlist) {
       return filterPlaylistAlbums(
         playlist,
-        playlistRawAlbums,
-        playlistAlbumFilter,
+        sectionScopedAlbums,
+        {
+          ...playlistAlbumFilter,
+          sections: effectiveSelectedSection
+            ? [effectiveSelectedSection]
+            : playlistAlbumFilter.sections,
+        },
         statsMap,
       );
     }
@@ -463,7 +760,8 @@ export function PlaylistView({
   }, [
     activeView,
     playlist,
-    playlistRawAlbums,
+    sectionScopedAlbums,
+    effectiveSelectedSection,
     playlistAlbumFilter,
     onlyUnlinked,
     albums,
@@ -471,11 +769,41 @@ export function PlaylistView({
     statsMap,
   ]);
 
+  const showGroupedSections =
+    activeView === "playlist" &&
+    Boolean(playlist) &&
+    effectiveSelectedSection === null &&
+    showSectionDividers &&
+    hasAnySectionsOrBackCatalogue;
+
+  const displayedSectionGroups = useMemo(() => {
+    if (!showGroupedSections || !playlist) return [];
+    return groupPlaylistAlbumsBySection(playlist, displayedAlbums, {
+      includeEmptySections:
+        !isSubFiltered && playlistAlbumFilter.sections.length === 0,
+      allPlaylistAlbums: albums,
+    }).groups;
+  }, [
+    showGroupedSections,
+    playlist,
+    displayedAlbums,
+    isSubFiltered,
+    playlistAlbumFilter.sections.length,
+    albums,
+  ]);
+
+  const displayedIds = useMemo(() => {
+    const source = showGroupedSections
+      ? displayedSectionGroups.flatMap((g) => g.albums.map((a) => a.id))
+      : displayedAlbums.map((a) => a.id);
+    return Array.from(new Set(source));
+  }, [showGroupedSections, displayedSectionGroups, displayedAlbums]);
+
   const unlinkedInView = useMemo(() => {
     const source =
-      activeView === "playlist" && playlist ? playlistRawAlbums : albums;
+      activeView === "playlist" && playlist ? sectionScopedAlbums : albums;
     return source.filter((a) => !isAlbumPlayable(a));
-  }, [activeView, playlist, playlistRawAlbums, albums]);
+  }, [activeView, playlist, sectionScopedAlbums, albums]);
 
   const unaddedAlbumsForPlaylist = useMemo(() => {
     if (!playlist) return [];
@@ -551,10 +879,189 @@ export function PlaylistView({
     );
   }
 
-  const playableCount = displayedAlbums.filter(isAlbumPlayable).length;
-  const filteredSubsetIds = isPlaylistFiltered
-    ? displayedAlbums.map((a) => a.id)
-    : undefined;
+  const playableCount = displayedIds.filter((id) => {
+    const alb = albumMap.get(id);
+    return alb ? isAlbumPlayable(alb) : false;
+  }).length;
+  const displayedSubsetIds =
+    activeView === "playlist" ? displayedIds : undefined;
+  const selectedSectionLabel =
+    effectiveSelectedSection === BACK_CATALOGUE_SECTION
+      ? BACK_CATALOGUE_LABEL
+      : effectiveSelectedSection;
+  const selectedSectionIdx =
+    effectiveSelectedSection &&
+    effectiveSelectedSection !== BACK_CATALOGUE_SECTION
+      ? playlistOrderedSections.indexOf(effectiveSelectedSection)
+      : -1;
+
+  function moveItemInScope(
+    scopeIds: string[],
+    scopeKey: string,
+    fromLocal: number,
+    toLocal: number,
+  ) {
+    if (!playlist) return;
+    if (toLocal < 0 || toLocal >= scopeIds.length || fromLocal === toLocal) {
+      return;
+    }
+    if (onSetPlaylistAlbumOrder) {
+      const nextFullIds = reorderSubsetInFullPlaylist(
+        playlist.albumIds,
+        scopeIds,
+        fromLocal,
+        toLocal,
+      );
+      onSetPlaylistAlbumOrder(playlist.id, nextFullIds);
+    } else if (scopeKey === "flat") {
+      const fromId = scopeIds[fromLocal];
+      const toId = scopeIds[toLocal];
+      const fromFull = playlist.albumIds.indexOf(fromId);
+      const toFull = playlist.albumIds.indexOf(toId);
+      if (fromFull !== -1 && toFull !== -1) {
+        onMovePlaylistAlbum(playlist.id, fromFull, toFull);
+      }
+    }
+  }
+
+  function moveItemToScopeEdge(
+    scopeIds: string[],
+    scopeKey: string,
+    albumId: string,
+    edge: "top" | "bottom",
+  ) {
+    if (!playlist) return;
+    const fromLocal = scopeIds.indexOf(albumId);
+    if (fromLocal === -1) return;
+    if (onSetPlaylistAlbumOrder) {
+      const toLocal = edge === "top" ? 0 : scopeIds.length - 1;
+      const nextFullIds = reorderSubsetInFullPlaylist(
+        playlist.albumIds,
+        scopeIds,
+        fromLocal,
+        toLocal,
+      );
+      onSetPlaylistAlbumOrder(playlist.id, nextFullIds);
+    } else if (scopeKey === "flat") {
+      onMovePlaylistAlbumEdge(playlist.id, albumId, edge);
+    }
+  }
+
+  const allowFlatReorder =
+    activeView === "playlist" &&
+    !isSubFiltered &&
+    playlistAlbumFilter.sections.length === 0;
+
+  function dropAlbumIntoSection(
+    draggedAlbumId: string,
+    sourceSectionKey: string,
+    targetSectionKey: string,
+    targetAlbumId?: string,
+  ) {
+    if (!playlist || !allowFlatReorder || !onSetPlaylistAlbumOrder) return;
+    if (targetAlbumId === draggedAlbumId) return;
+
+    const workingGroups: DragSectionGroup[] = displayedSectionGroups.map(
+      (g) => ({
+        key: g.key,
+        albumIds: g.albums.map((a) => a.id).filter((id) => id !== draggedAlbumId),
+      }),
+    );
+    if (!workingGroups.some((g) => g.key === targetSectionKey)) {
+      workingGroups.push({ key: targetSectionKey, albumIds: [] });
+    }
+    const targetGroup = workingGroups.find((g) => g.key === targetSectionKey);
+    if (!targetGroup) return;
+
+    if (targetAlbumId) {
+      const insertAt = targetGroup.albumIds.indexOf(targetAlbumId);
+      if (insertAt !== -1) {
+        targetGroup.albumIds.splice(insertAt, 0, draggedAlbumId);
+      } else {
+        targetGroup.albumIds.push(draggedAlbumId);
+      }
+    } else {
+      targetGroup.albumIds.push(draggedAlbumId);
+    }
+
+    const nextFullIds = workingGroups.flatMap((g) => g.albumIds);
+    const sectionChanged = sourceSectionKey !== targetSectionKey;
+    onSetPlaylistAlbumOrder(
+      playlist.id,
+      nextFullIds,
+      sectionChanged
+        ? {
+            albumId: draggedAlbumId,
+            section:
+              targetSectionKey === BACK_CATALOGUE_SECTION
+                ? null
+                : targetSectionKey,
+          }
+        : undefined,
+    );
+  }
+
+  const groupMetaByKey = new Map(
+    displayedSectionGroups.map((g) => [
+      g.key,
+      { label: g.label, isBackCatalogue: g.isBackCatalogue },
+    ]),
+  );
+
+  const isGroupedPointerDrag =
+    Boolean(dragSession) &&
+    dragSession?.mode === "grouped" &&
+    Boolean(playlist) &&
+    dragSession.playlistId === playlist?.id &&
+    showGroupedSections &&
+    allowFlatReorder;
+
+  const sectionsToRender: Array<{
+    key: string;
+    label: string;
+    isBackCatalogue: boolean;
+    showHeader: boolean;
+    items: AlbumRecord[];
+    allowReorder: boolean;
+  }> = showGroupedSections
+    ? isGroupedPointerDrag && dragSession?.mode === "grouped"
+      ? dragSession.groups.map((g) => {
+          const meta = groupMetaByKey.get(g.key) ?? {
+            label:
+              g.key === BACK_CATALOGUE_SECTION ? BACK_CATALOGUE_LABEL : g.key,
+            isBackCatalogue: g.key === BACK_CATALOGUE_SECTION,
+          };
+          return {
+            key: g.key,
+            label: meta.label,
+            isBackCatalogue: meta.isBackCatalogue,
+            showHeader: true,
+            items: g.albumIds
+              .map((id) => albumMap.get(id))
+              .filter((a): a is AlbumRecord => Boolean(a)),
+            allowReorder: allowFlatReorder,
+          };
+        })
+      : displayedSectionGroups.map((group) => ({
+          key: group.key,
+          label: group.label,
+          isBackCatalogue: group.isBackCatalogue,
+          showHeader: true,
+          items: group.albums,
+          allowReorder: allowFlatReorder,
+        }))
+    : displayedAlbums.length > 0
+      ? [
+          {
+            key: effectiveSelectedSection ?? "flat",
+            label: "",
+            isBackCatalogue: false,
+            showHeader: false,
+            items: displayedAlbums,
+            allowReorder: allowFlatReorder,
+          },
+        ]
+      : [];
 
   return (
     <div className="space-y-5 font-mono">
@@ -651,17 +1158,20 @@ export function PlaylistView({
                   onStartPlaylistRotation(
                     playlist.id,
                     undefined,
-                    filteredSubsetIds,
+                    displayedSubsetIds,
                   )
                 }
+                title={`Applies ${ROTATION_MODE_META[playlist.rotationMode].label} strictly to the ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently displayed`}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400 shadow-sm"
               >
                 <Play size={14} fill="currentColor" />
-                {isPlaylistFiltered
-                  ? `Rotate Filtered (${playableCount})`
-                  : playlist.cursorAlbumId
-                    ? "Resume Rotation"
-                    : "Start Rotation"}
+                {effectiveSelectedSection !== null
+                  ? `Rotate ${isSubFiltered ? "Filtered" : "Section"} (${playableCount})`
+                  : isSubFiltered || playlistAlbumFilter.sections.length > 0
+                    ? `Rotate Filtered (${playableCount})`
+                    : playlist.cursorAlbumId
+                      ? `Resume Rotation (${playableCount})`
+                      : `Start Rotation (${playableCount})`}
               </button>
 
               {unaddedAlbumsForPlaylist.length > 0 && (
@@ -706,20 +1216,20 @@ export function PlaylistView({
                 type="button"
                 onClick={() => setPlaylistFiltersOpen((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
-                  playlistFiltersOpen || isPlaylistFiltered
+                  playlistFiltersOpen || isSubFiltered
                     ? "bg-slate-800 border-teal-500/60 text-teal-300"
                     : "bg-slate-950 border-slate-700 text-slate-300 hover:text-white"
                 }`}
               >
                 <SlidersHorizontal size={12} />
                 Filter Part
-                {isPlaylistFiltered ? ` (${activePlaylistFilterCount})` : ""}
+                {isSubFiltered ? ` (${activeSubFilterCount})` : ""}
               </button>
 
               {isPlaylistFiltered && (
                 <button
                   type="button"
-                  onClick={resetPlaylistAlbumFilters}
+                  onClick={returnToFullPlaylist}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[11px] font-bold uppercase text-teal-200"
                 >
                   <RotateCcw size={11} />
@@ -896,7 +1406,7 @@ export function PlaylistView({
 
                 <button
                   type="button"
-                  onClick={resetPlaylistAlbumFilters}
+                  onClick={returnToFullPlaylist}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-[11px] font-bold uppercase transition-colors ${
                     !isPlaylistFiltered
                       ? "bg-teal-950/80 border-teal-500 text-teal-200"
@@ -908,41 +1418,88 @@ export function PlaylistView({
                 </button>
               </div>
 
-              {playlistSectionFacets.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
-                    Subsections ({playlistSectionFacets.length})
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {playlistSectionFacets.map((sec) => {
-                      const active = playlistAlbumFilter.sections.includes(
-                        sec.section,
-                      );
-                      return (
+              {effectiveSelectedSection !== null ? (
+                <div className="px-3 py-1.5 rounded bg-slate-900 border border-teal-500/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-teal-200">
+                  <span>
+                    Filters below apply only inside{" "}
+                    <strong>
+                      {effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                        ? BACK_CATALOGUE_LABEL
+                        : `§ ${selectedSectionLabel}`}
+                    </strong>{" "}
+                    ({sectionScopedAlbums.length} album
+                    {sectionScopedAlbums.length === 1 ? "" : "s"}).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSection(null)}
+                    className="font-bold uppercase text-teal-300 hover:text-white underline underline-offset-2"
+                  >
+                    Switch to Full Playlist
+                  </button>
+                </div>
+              ) : (
+                (playlistSectionFacets.length > 0 ||
+                  playlistGroupedAll.backCatalogueCount > 0) && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                      Subsections ({playlistSectionFacets.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {playlistSectionFacets.map((sec) => {
+                        const active = playlistAlbumFilter.sections.includes(
+                          sec.section,
+                        );
+                        return (
+                          <button
+                            key={sec.section}
+                            type="button"
+                            onClick={() =>
+                              setPlaylistAlbumFilter((prev) => ({
+                                ...prev,
+                                sections: toggleFilterValue(
+                                  prev.sections,
+                                  sec.section,
+                                ),
+                              }))
+                            }
+                            className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
+                              active
+                                ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                                : "bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600"
+                            }`}
+                          >
+                            § {sec.section} ({sec.count})
+                          </button>
+                        );
+                      })}
+                      {playlistGroupedAll.backCatalogueCount > 0 && (
                         <button
-                          key={sec.section}
                           type="button"
                           onClick={() =>
                             setPlaylistAlbumFilter((prev) => ({
                               ...prev,
                               sections: toggleFilterValue(
                                 prev.sections,
-                                sec.section,
+                                BACK_CATALOGUE_SECTION,
                               ),
                             }))
                           }
                           className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
-                            active
+                            playlistAlbumFilter.sections.includes(
+                              BACK_CATALOGUE_SECTION,
+                            )
                               ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
                               : "bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600"
                           }`}
                         >
-                          § {sec.section} ({sec.count})
+                          {BACK_CATALOGUE_LABEL} (
+                          {playlistGroupedAll.backCatalogueCount})
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
-                </div>
+                )
               )}
 
               <div className="flex flex-wrap gap-4">
@@ -1159,20 +1716,48 @@ export function PlaylistView({
             </div>
           )}
 
-          {isPlaylistFiltered && (
+          {(isSubFiltered ||
+            (effectiveSelectedSection === null &&
+              playlistAlbumFilter.sections.length > 0)) && (
             <div className="px-3.5 py-2 rounded bg-teal-950/35 border border-teal-700/50 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-teal-200">
-                Rotation filtered to <strong>{displayedAlbums.length}</strong>{" "}
-                of {playlistRawAlbums.length} albums ({playableCount} playable)
+                Rotation filtered to <strong>{displayedIds.length}</strong> of{" "}
+                {effectiveSelectedSection !== null
+                  ? sectionScopedAlbums.length
+                  : playlistRawAlbums.length}{" "}
+                albums
+                {effectiveSelectedSection !== null && (
+                  <>
+                    {" "}
+                    in{" "}
+                    <strong>
+                      {effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                        ? BACK_CATALOGUE_LABEL
+                        : `§ ${selectedSectionLabel}`}
+                    </strong>
+                  </>
+                )}{" "}
+                ({playableCount} playable)
               </span>
-              <button
-                type="button"
-                onClick={resetPlaylistAlbumFilters}
-                className="inline-flex items-center gap-1 font-bold uppercase text-teal-300 hover:text-white underline underline-offset-2"
-              >
-                <RotateCcw size={11} />
-                Show Full Playlist
-              </button>
+              <div className="flex items-center gap-3">
+                {effectiveSelectedSection !== null && (
+                  <button
+                    type="button"
+                    onClick={resetPlaylistAlbumFilters}
+                    className="inline-flex items-center gap-1 font-bold uppercase text-teal-300 hover:text-white underline underline-offset-2"
+                  >
+                    Clear Filters
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={returnToFullPlaylist}
+                  className="inline-flex items-center gap-1 font-bold uppercase text-teal-300 hover:text-white underline underline-offset-2"
+                >
+                  <RotateCcw size={11} />
+                  Show Full Playlist
+                </button>
+              </div>
             </div>
           )}
 
@@ -1380,22 +1965,251 @@ export function PlaylistView({
         </div>
       )}
 
+      {/* Sub Section Bar & Active Section Banner */}
+      {activeView === "playlist" &&
+        playlist &&
+        hasAnySectionsOrBackCatalogue && (
+          <div className="space-y-2.5">
+            <div className="bg-slate-900/90 border border-slate-800 rounded px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSection(null);
+                    setPlaylistAlbumFilter((prev) => ({
+                      ...prev,
+                      sections: [],
+                    }));
+                  }}
+                  className={`px-2.5 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
+                    effectiveSelectedSection === null
+                      ? "bg-teal-950 border-teal-500 text-teal-200"
+                      : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white"
+                  }`}
+                >
+                  Full Playlist ({playlistRawAlbums.length})
+                </button>
+
+                {playlistSectionFacets.map((sec) => {
+                  const active = effectiveSelectedSection === sec.section;
+                  return (
+                    <button
+                      key={sec.section}
+                      type="button"
+                      onClick={() => {
+                        setPlaylistAlbumFilter((prev) => ({
+                          ...prev,
+                          sections: [],
+                        }));
+                        setSelectedSection(active ? null : sec.section);
+                      }}
+                      className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
+                        active
+                          ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                          : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white"
+                      }`}
+                    >
+                      § {sec.section} ({sec.count})
+                    </button>
+                  );
+                })}
+
+                {(playlistGroupedAll.backCatalogueCount > 0 ||
+                  effectiveSelectedSection === BACK_CATALOGUE_SECTION) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlaylistAlbumFilter((prev) => ({
+                        ...prev,
+                        sections: [],
+                      }));
+                      setSelectedSection(
+                        effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                          ? null
+                          : BACK_CATALOGUE_SECTION,
+                      );
+                    }}
+                    className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
+                      effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                        ? "bg-amber-950/80 border-amber-500 text-amber-200 font-bold"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:border-amber-500/50 hover:text-amber-200"
+                    }`}
+                  >
+                    {BACK_CATALOGUE_LABEL} (
+                    {playlistGroupedAll.backCatalogueCount})
+                  </button>
+                )}
+              </div>
+
+              {effectiveSelectedSection === null && (
+                <button
+                  type="button"
+                  onClick={() => setShowSectionDividers((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-bold uppercase shrink-0 transition-colors ${
+                    !showSectionDividers
+                      ? "bg-slate-800 border-teal-500/60 text-teal-300"
+                      : "bg-slate-950 border-slate-700 text-slate-300 hover:text-white"
+                  }`}
+                  title={
+                    showSectionDividers
+                      ? "Show the full playlist as one flat list without sub section dividers"
+                      : "Show sub section dividers and Back Catalogue"
+                  }
+                >
+                  <Layers size={12} />
+                  {showSectionDividers ? "Hide Dividers" : "Show Dividers"}
+                </button>
+              )}
+            </div>
+
+            {effectiveSelectedSection !== null && (
+              <div className="bg-slate-900 border border-teal-700/50 rounded px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSection(null)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold uppercase text-slate-200 shrink-0"
+                  >
+                    <ArrowLeft size={12} />
+                    Full Playlist ({playlistRawAlbums.length})
+                  </button>
+                  <div className="flex flex-wrap items-baseline gap-2 min-w-0">
+                    <span
+                      className={`text-sm font-black uppercase tracking-tight truncate ${
+                        effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                          ? "text-amber-200"
+                          : "text-teal-200"
+                      }`}
+                    >
+                      {effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                        ? BACK_CATALOGUE_LABEL
+                        : `§ ${selectedSectionLabel}`}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {isSubFiltered
+                        ? `${displayedIds.length} of ${sectionScopedAlbums.length} shown`
+                        : `${sectionScopedAlbums.length} album${sectionScopedAlbums.length === 1 ? "" : "s"}`}{" "}
+                      · {playableCount} playable
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={playableCount === 0}
+                    onClick={() =>
+                      onStartPlaylistRotation(
+                        playlist.id,
+                        undefined,
+                        displayedSubsetIds,
+                      )
+                    }
+                    title={`Play ${playableCount} playable album${playableCount === 1 ? "" : "s"} in ${selectedSectionLabel} (${ROTATION_MODE_META[playlist.rotationMode].label})`}
+                    aria-label={`Play ${selectedSectionLabel}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-[11px] font-bold uppercase text-white disabled:opacity-35 disabled:cursor-not-allowed"
+                  >
+                    <Play size={11} fill="currentColor" />
+                    Play
+                  </button>
+                  {selectedSectionIdx >= 0 && onMovePlaylistSection ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={selectedSectionIdx === 0}
+                        onClick={() =>
+                          onMovePlaylistSection(
+                            playlist.id,
+                            effectiveSelectedSection,
+                            "up",
+                          )
+                        }
+                        title="Move sub section up"
+                        aria-label={`Move ${selectedSectionLabel} up`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
+                      >
+                        <ArrowUp size={12} />
+                        Up
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          selectedSectionIdx ===
+                          playlistOrderedSections.length - 1
+                        }
+                        onClick={() =>
+                          onMovePlaylistSection(
+                            playlist.id,
+                            effectiveSelectedSection,
+                            "down",
+                          )
+                        }
+                        title="Move sub section down"
+                        aria-label={`Move ${selectedSectionLabel} down`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
+                      >
+                        <ArrowDown size={12} />
+                        Down
+                      </button>
+                    </>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] uppercase tracking-wider text-slate-500">
+                      Always Last
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
       {/* Albums Grid / Ordered List */}
-      {displayedAlbums.length === 0 ? (
+      {sectionsToRender.length === 0 ? (
         <div className="bg-slate-900/60 border border-dashed border-slate-800 rounded p-8 text-center text-xs text-slate-400 space-y-3">
           <p>
-            {isPlaylistFiltered
-              ? "No albums in this playlist match the active filters."
-              : onlyUnlinked
-                ? "Every album in this view already has a YouTube link."
-                : activeView === "playlist"
-                  ? "This playlist has no albums yet. Add albums or pick from your catalog."
-                  : "No albums match the current filters."}
+            {isSubFiltered
+              ? effectiveSelectedSection !== null
+                ? `No albums in ${selectedSectionLabel} match the active filters.`
+                : "No albums in this playlist match the active filters."
+              : effectiveSelectedSection !== null
+                ? `No albums in ${selectedSectionLabel} yet.`
+                : onlyUnlinked
+                  ? "Every album in this view already has a YouTube link."
+                  : activeView === "playlist"
+                    ? "This playlist has no albums yet. Add albums or pick from your catalog."
+                    : "No albums match the current filters."}
           </p>
-          {isPlaylistFiltered ? (
+          {isSubFiltered ? (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={resetPlaylistAlbumFilters}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
+              >
+                <RotateCcw size={13} />
+                Clear Filters
+              </button>
+              <button
+                type="button"
+                onClick={returnToFullPlaylist}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold uppercase border border-slate-700"
+              >
+                Show Full Playlist ({playlistRawAlbums.length})
+              </button>
+            </div>
+          ) : effectiveSelectedSection !== null ? (
             <button
               type="button"
-              onClick={resetPlaylistAlbumFilters}
+              onClick={() => setSelectedSection(null)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
+            >
+              <ArrowLeft size={13} />
+              Show Full Playlist ({playlistRawAlbums.length})
+            </button>
+          ) : isPlaylistFiltered ? (
+            <button
+              type="button"
+              onClick={returnToFullPlaylist}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
             >
               <RotateCcw size={13} />
@@ -1415,319 +2229,495 @@ export function PlaylistView({
             )
           )}
         </div>
-      ) : viewMode === "list" ? (
-        <div className="space-y-1">
-          {(dragSession &&
-          playlist &&
-          activeView === "playlist" &&
-          dragSession.playlistId === playlist.id &&
-          !isPlaylistFiltered
-            ? dragSession.orderedIds
-                .map((id) => albumMap.get(id))
-                .filter((a): a is AlbumRecord => Boolean(a))
-            : displayedAlbums
-          ).map((album, idx) => {
-            const actualIndex =
-              playlist && activeView === "playlist"
-                ? dragSession && dragSession.playlistId === playlist.id
-                  ? idx
-                  : playlist.albumIds.indexOf(album.id)
-                : idx;
-            const currentTier =
-              playlist?.albumTiers?.[album.id] ?? "medium";
-            const allowReorder =
-              activeView === "playlist" && !isPlaylistFiltered;
-            const itemKey = `${selectionScope}::${album.id}`;
-            const isDraggingRow =
-              dragSession?.playlistId === playlist?.id &&
-              dragSession?.albumId === album.id;
-            return (
-              <AlbumCard
-                key={album.id}
-                album={album}
-                stats={statsMap.get(album.id)}
-                viewMode="list"
-                isCurrent={currentAlbumId === album.id}
-                isPlaying={isPlaying && currentAlbumId === album.id}
-                isSelected={selectedItemKey === itemKey}
-                isDragging={isDraggingRow}
-                onToggleSelect={() => toggleSelectedAlbum(album.id)}
-                rowRef={(el) => {
-                  if (el) {
-                    rowElementsRef.current.set(album.id, el);
-                  } else {
-                    rowElementsRef.current.delete(album.id);
-                  }
-                }}
-                onDragHandlePointerDown={
-                  allowReorder && playlist
-                    ? (e) =>
-                        startPointerDrag(
-                          e,
-                          playlist.id,
-                          album.id,
-                          playlist.albumIds.indexOf(album.id),
-                          playlist.albumIds,
-                        )
-                    : undefined
-                }
-                orderIndex={allowReorder ? actualIndex : undefined}
-                totalInPlaylist={
-                  allowReorder ? playlist?.albumIds.length : undefined
-                }
-                tier={currentTier}
-                arcRole={
-                  activeView === "playlist"
-                    ? playlist?.albumRoles?.[album.id]
-                    : undefined
-                }
-                axes={
-                  activeView === "playlist"
-                    ? playlist?.albumAxes?.[album.id]
-                    : undefined
-                }
-                sections={
-                  activeView === "playlist"
-                    ? playlist?.albumSections?.[album.id]
-                    : undefined
-                }
-                showTierControl={activeView === "playlist" && Boolean(playlist)}
-                onPlay={() =>
-                  onPlayAlbum(
-                    album.id,
-                    activeView === "playlist" ? playlist?.id : null,
-                    filteredSubsetIds,
-                  )
-                }
-                onQueueNext={() => onQueueNext(album.id)}
-                onEdit={() => onEditAlbum(album)}
-                onLinkYouTubeUrl={onLinkYouTubeUrl}
-                onCycleTier={
-                  playlist
-                    ? () =>
-                        onSetPlaylistAlbumTier(
-                          playlist.id,
-                          album.id,
-                          TIER_META[currentTier].next,
-                        )
-                    : undefined
-                }
-                onChangeArcRole={
-                  playlist && onSetPlaylistAlbumRole
-                    ? (role) => onSetPlaylistAlbumRole(playlist.id, album.id, role)
-                    : undefined
-                }
-                onTagClick={(tag) => {
-                  if (activeView === "playlist") {
-                    setPlaylistAlbumFilter((prev) => ({
-                      ...prev,
-                      tags: toggleFilterValue(prev.tags, tag),
-                    }));
-                  } else {
-                    onCycleTag(tag, "includeAll");
-                  }
-                }}
-                onSectionClick={
-                  activeView === "playlist"
-                    ? (sec) =>
-                        setPlaylistAlbumFilter((prev) => ({
-                          ...prev,
-                          sections: toggleFilterValue(prev.sections, sec),
-                        }))
-                    : undefined
-                }
-                onMoveUp={
-                  playlist && allowReorder
-                    ? () =>
-                        onMovePlaylistAlbum(
-                          playlist.id,
-                          actualIndex,
-                          actualIndex - 1,
-                        )
-                    : undefined
-                }
-                onMoveDown={
-                  playlist && allowReorder
-                    ? () =>
-                        onMovePlaylistAlbum(
-                          playlist.id,
-                          actualIndex,
-                          actualIndex + 1,
-                        )
-                    : undefined
-                }
-                onMoveTop={
-                  playlist && allowReorder
-                    ? () =>
-                        onMovePlaylistAlbumEdge(playlist.id, album.id, "top")
-                    : undefined
-                }
-                onMoveBottom={
-                  playlist && allowReorder
-                    ? () =>
-                        onMovePlaylistAlbumEdge(
-                          playlist.id,
-                          album.id,
-                          "bottom",
-                        )
-                    : undefined
-                }
-                onRemoveFromPlaylist={
-                  playlist
-                    ? () => onRemoveFromPlaylist(playlist.id, album.id)
-                    : undefined
-                }
-                draggable={allowReorder && Boolean(playlist)}
-                onDragStart={() => setDragIndex(actualIndex)}
-                onDragOver={(e) => {
-                  if (allowReorder) {
-                    e.preventDefault();
-                  }
-                }}
-                onDrop={() => {
-                  if (
-                    playlist &&
-                    allowReorder &&
-                    dragIndex !== null &&
-                    dragIndex !== actualIndex
-                  ) {
-                    onMovePlaylistAlbum(playlist.id, dragIndex, actualIndex);
-                  }
-                  setDragIndex(null);
-                }}
-              />
-            );
-          })}
-        </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-          {displayedAlbums.map((album, idx) => {
-            const actualIndex =
-              playlist && activeView === "playlist"
-                ? playlist.albumIds.indexOf(album.id)
-                : idx;
-            const currentTier =
-              playlist?.albumTiers?.[album.id] ?? "medium";
-            const allowReorder =
-              activeView === "playlist" && !isPlaylistFiltered;
-            const itemKey = `${selectionScope}::${album.id}`;
+        <div className={showGroupedSections ? "space-y-5" : ""}>
+          {sectionsToRender.map((section) => {
+            const namedIdx = section.isBackCatalogue
+              ? -1
+              : playlistOrderedSections.indexOf(section.key);
+            const isActiveFlatScopeDrag =
+              Boolean(dragSession) &&
+              dragSession?.mode === "flat" &&
+              Boolean(playlist) &&
+              activeView === "playlist" &&
+              dragSession.playlistId === playlist?.id &&
+              dragSession.scopeKey === section.key &&
+              section.allowReorder;
+            const orderedItems =
+              isActiveFlatScopeDrag && dragSession?.mode === "flat"
+                ? dragSession.orderedIds
+                    .map((id) => albumMap.get(id))
+                    .filter((a): a is AlbumRecord => Boolean(a))
+                : section.items;
+            const scopeIds = orderedItems.map((a) => a.id);
+            const isPointerTargetSection =
+              isGroupedPointerDrag &&
+              dragSession?.mode === "grouped" &&
+              orderedItems.some((a) => a.id === dragSession.albumId);
+            const isHtmlDropTargetSection =
+              dragState !== null &&
+              showGroupedSections &&
+              dragOverSectionKey === section.key;
+
             return (
-              <AlbumCard
-                key={album.id}
-                album={album}
-                stats={statsMap.get(album.id)}
-                viewMode="grid"
-                isCurrent={currentAlbumId === album.id}
-                isPlaying={isPlaying && currentAlbumId === album.id}
-                isSelected={selectedItemKey === itemKey}
-                onToggleSelect={() => toggleSelectedAlbum(album.id)}
-                orderIndex={allowReorder ? actualIndex : undefined}
-                totalInPlaylist={
-                  allowReorder ? playlist?.albumIds.length : undefined
-                }
-                tier={currentTier}
-                arcRole={
-                  activeView === "playlist"
-                    ? playlist?.albumRoles?.[album.id]
-                    : undefined
-                }
-                axes={
-                  activeView === "playlist"
-                    ? playlist?.albumAxes?.[album.id]
-                    : undefined
-                }
-                sections={
-                  activeView === "playlist"
-                    ? playlist?.albumSections?.[album.id]
-                    : undefined
-                }
-                showTierControl={
-                  activeView === "playlist" &&
-                  playlist?.rotationMode === "weighted-ab"
-                }
-                onPlay={() =>
-                  onPlayAlbum(
-                    album.id,
-                    activeView === "playlist" ? playlist?.id : null,
-                    filteredSubsetIds,
-                  )
-                }
-                onQueueNext={() => onQueueNext(album.id)}
-                onEdit={() => onEditAlbum(album)}
-                onLinkYouTubeUrl={onLinkYouTubeUrl}
-                onCycleTier={
-                  playlist
-                    ? () =>
-                        onSetPlaylistAlbumTier(
-                          playlist.id,
-                          album.id,
-                          TIER_META[currentTier].next,
-                        )
-                    : undefined
-                }
-                onTagClick={(tag) => {
-                  if (activeView === "playlist") {
-                    setPlaylistAlbumFilter((prev) => ({
-                      ...prev,
-                      tags: toggleFilterValue(prev.tags, tag),
-                    }));
-                  } else {
-                    onCycleTag(tag, "includeAll");
-                  }
-                }}
-                onSectionClick={
-                  activeView === "playlist"
-                    ? (sec) =>
-                        setPlaylistAlbumFilter((prev) => ({
-                          ...prev,
-                          sections: toggleFilterValue(prev.sections, sec),
-                        }))
-                    : undefined
-                }
-                onMoveUp={
-                  playlist && allowReorder
-                    ? () =>
-                        onMovePlaylistAlbum(
-                          playlist.id,
-                          actualIndex,
-                          actualIndex - 1,
-                        )
-                    : undefined
-                }
-                onMoveDown={
-                  playlist && allowReorder
-                    ? () =>
-                        onMovePlaylistAlbum(
-                          playlist.id,
-                          actualIndex,
-                          actualIndex + 1,
-                        )
-                    : undefined
-                }
-                onRemoveFromPlaylist={
-                  playlist
-                    ? () => onRemoveFromPlaylist(playlist.id, album.id)
-                    : undefined
-                }
-                draggable={allowReorder && Boolean(playlist)}
-                onDragStart={() => setDragIndex(actualIndex)}
-                onDragOver={(e) => {
-                  if (allowReorder) {
-                    e.preventDefault();
-                  }
-                }}
-                onDrop={() => {
-                  if (
-                    playlist &&
-                    allowReorder &&
-                    dragIndex !== null &&
-                    dragIndex !== actualIndex
-                  ) {
-                    onMovePlaylistAlbum(playlist.id, dragIndex, actualIndex);
-                  }
-                  setDragIndex(null);
-                }}
-              />
+              <section
+                key={section.key}
+                className={section.showHeader ? "space-y-2" : ""}
+              >
+                {section.showHeader && (
+                  <div
+                    ref={(el) => {
+                      if (el) {
+                        sectionHeaderElementsRef.current.set(section.key, el);
+                      } else {
+                        sectionHeaderElementsRef.current.delete(section.key);
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      if (showGroupedSections && section.allowReorder && dragState) {
+                        e.preventDefault();
+                        if (dragOverSectionKey !== section.key) {
+                          setDragOverSectionKey(section.key);
+                        }
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverSectionKey === section.key) {
+                        setDragOverSectionKey(null);
+                      }
+                    }}
+                    onDrop={() => {
+                      if (
+                        showGroupedSections &&
+                        section.allowReorder &&
+                        dragState
+                      ) {
+                        dropAlbumIntoSection(
+                          dragState.albumId,
+                          dragState.scopeKey,
+                          section.key,
+                        );
+                      }
+                      setDragState(null);
+                      setDragOverSectionKey(null);
+                    }}
+                    className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border transition-colors ${
+                      section.isBackCatalogue
+                        ? isPointerTargetSection || isHtmlDropTargetSection
+                          ? "bg-amber-950/40 border-amber-400 ring-1 ring-amber-500/50"
+                          : "bg-amber-950/20 border-amber-800/40"
+                        : isPointerTargetSection || isHtmlDropTargetSection
+                          ? "bg-teal-950/35 border-teal-400 ring-1 ring-teal-500/50"
+                          : "bg-slate-900/80 border-slate-800"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSectionHeaderClick(section.key)}
+                      title={`Show only ${section.label} in the playlist`}
+                      className="flex items-center gap-2 text-left min-w-0 group"
+                    >
+                      <span
+                        className={`text-xs font-black uppercase tracking-wider truncate group-hover:underline underline-offset-2 ${
+                          section.isBackCatalogue
+                            ? "text-amber-200"
+                            : "text-teal-300"
+                        }`}
+                      >
+                        {section.isBackCatalogue
+                          ? section.label
+                          : `§ ${section.label}`}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-400 shrink-0">
+                        {section.items.length}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {playlist && (
+                        <button
+                          type="button"
+                          disabled={
+                            !section.items.some((a) => isAlbumPlayable(a))
+                          }
+                          onClick={() =>
+                            onStartPlaylistRotation(
+                              playlist.id,
+                              undefined,
+                              scopeIds,
+                            )
+                          }
+                          title={`Play ${section.items.filter((a) => isAlbumPlayable(a)).length} playable album${section.items.filter((a) => isAlbumPlayable(a)).length === 1 ? "" : "s"} in ${section.label} (${ROTATION_MODE_META[playlist.rotationMode].label})`}
+                          aria-label={`Play ${section.label}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-[10px] font-bold uppercase text-white disabled:opacity-30 disabled:cursor-not-allowed"
+                        >
+                          <Play size={10} fill="currentColor" />
+                          Play
+                        </button>
+                      )}
+                      {!section.isBackCatalogue &&
+                      playlist &&
+                      onMovePlaylistSection ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={namedIdx <= 0}
+                            onClick={() =>
+                              onMovePlaylistSection(
+                                playlist.id,
+                                section.key,
+                                "up",
+                              )
+                            }
+                            title="Move sub section up"
+                            aria-label={`Move ${section.label} up`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed"
+                          >
+                            <ArrowUp size={11} />
+                            Up
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              namedIdx === -1 ||
+                              namedIdx >= playlistOrderedSections.length - 1
+                            }
+                            onClick={() =>
+                              onMovePlaylistSection(
+                                playlist.id,
+                                section.key,
+                                "down",
+                              )
+                            }
+                            title="Move sub section down"
+                            aria-label={`Move ${section.label} down`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed"
+                          >
+                            <ArrowDown size={11} />
+                            Down
+                          </button>
+                        </>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] uppercase tracking-wider text-slate-500">
+                          Always Last
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {orderedItems.length === 0 ? (
+                  <div
+                    onDragOver={(e) => {
+                      if (showGroupedSections && section.allowReorder && dragState) {
+                        e.preventDefault();
+                        if (dragOverSectionKey !== section.key) {
+                          setDragOverSectionKey(section.key);
+                        }
+                      }
+                    }}
+                    onDrop={() => {
+                      if (
+                        showGroupedSections &&
+                        section.allowReorder &&
+                        dragState
+                      ) {
+                        dropAlbumIntoSection(
+                          dragState.albumId,
+                          dragState.scopeKey,
+                          section.key,
+                        );
+                      }
+                      setDragState(null);
+                      setDragOverSectionKey(null);
+                    }}
+                    className={`px-3 py-3 rounded border border-dashed text-[11px] transition-colors ${
+                      isHtmlDropTargetSection
+                        ? section.isBackCatalogue
+                          ? "border-amber-400 bg-amber-950/25 text-amber-200"
+                          : "border-teal-400 bg-teal-950/25 text-teal-200"
+                        : "border-slate-800 text-slate-500"
+                    }`}
+                  >
+                    {isGroupedPointerDrag
+                      ? `Drop here to move into ${section.label}.`
+                      : section.isBackCatalogue
+                        ? "Drop an album here to move it into Back Catalogue."
+                        : "No albums in this sub section yet. Drag an album here or assign it from an expanded row."}
+                  </div>
+                ) : (
+                  <div
+                    className={
+                      viewMode === "list"
+                        ? "space-y-1"
+                        : "grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4"
+                    }
+                  >
+                    {orderedItems.map((album, idx) => {
+                      const currentTier =
+                        playlist?.albumTiers?.[album.id] ?? "medium";
+                      const itemKey = `${selectionScope}::${album.id}`;
+                      const isDraggingRow =
+                        viewMode === "list" &&
+                        dragSession?.playlistId === playlist?.id &&
+                        dragSession?.albumId === album.id;
+                      return (
+                        <AlbumCard
+                          key={album.id}
+                          album={album}
+                          stats={statsMap.get(album.id)}
+                          viewMode={viewMode}
+                          isCurrent={currentAlbumId === album.id}
+                          isPlaying={isPlaying && currentAlbumId === album.id}
+                          isSelected={selectedItemKey === itemKey}
+                          isDragging={isDraggingRow}
+                          onToggleSelect={() => toggleSelectedAlbum(album.id)}
+                          rowRef={
+                            viewMode === "list"
+                              ? (el) => {
+                                  if (el) {
+                                    rowElementsRef.current.set(album.id, el);
+                                  } else {
+                                    rowElementsRef.current.delete(album.id);
+                                  }
+                                }
+                              : undefined
+                          }
+                          onDragHandlePointerDown={
+                            viewMode === "list" &&
+                            section.allowReorder &&
+                            playlist
+                              ? (e) => {
+                                  if (showGroupedSections) {
+                                    startGroupedPointerDrag(
+                                      e,
+                                      playlist.id,
+                                      album.id,
+                                      section.key,
+                                      displayedSectionGroups.map((g) => ({
+                                        key: g.key,
+                                        albumIds: g.albums.map((a) => a.id),
+                                      })),
+                                    );
+                                  } else {
+                                    startPointerDrag(
+                                      e,
+                                      playlist.id,
+                                      section.key,
+                                      album.id,
+                                      idx,
+                                      scopeIds,
+                                      playlist.albumIds,
+                                    );
+                                  }
+                                }
+                              : undefined
+                          }
+                          orderIndex={section.allowReorder ? idx : undefined}
+                          totalInPlaylist={
+                            section.allowReorder ? scopeIds.length : undefined
+                          }
+                          tier={currentTier}
+                          arcRole={
+                            activeView === "playlist"
+                              ? playlist?.albumRoles?.[album.id]
+                              : undefined
+                          }
+                          axes={
+                            activeView === "playlist"
+                              ? playlist?.albumAxes?.[album.id]
+                              : undefined
+                          }
+                          sections={
+                            activeView === "playlist"
+                              ? playlist?.albumSections?.[album.id]
+                              : undefined
+                          }
+                          availableSections={
+                            activeView === "playlist" && playlist
+                              ? playlistOrderedSections
+                              : undefined
+                          }
+                          primarySection={
+                            activeView === "playlist" && playlist
+                              ? getAlbumPrimarySection(
+                                  album.id,
+                                  playlist,
+                                  playlistOrderedSections,
+                                )
+                              : undefined
+                          }
+                          onChangeSection={
+                            activeView === "playlist" &&
+                            playlist &&
+                            onSetPlaylistAlbumSection
+                              ? (sec) =>
+                                  onSetPlaylistAlbumSection(
+                                    playlist.id,
+                                    album.id,
+                                    sec,
+                                  )
+                              : undefined
+                          }
+                          showTierControl={
+                            activeView === "playlist" &&
+                            Boolean(playlist) &&
+                            (viewMode === "list" ||
+                              playlist?.rotationMode === "weighted-ab")
+                          }
+                          onPlay={() =>
+                            onPlayAlbum(
+                              album.id,
+                              activeView === "playlist" ? playlist?.id : null,
+                              displayedSubsetIds,
+                            )
+                          }
+                          onQueueNext={() => onQueueNext(album.id)}
+                          onEdit={() => onEditAlbum(album)}
+                          onLinkYouTubeUrl={onLinkYouTubeUrl}
+                          onCycleTier={
+                            playlist
+                              ? () =>
+                                  onSetPlaylistAlbumTier(
+                                    playlist.id,
+                                    album.id,
+                                    TIER_META[currentTier].next,
+                                  )
+                              : undefined
+                          }
+                          onChangeArcRole={
+                            playlist && onSetPlaylistAlbumRole
+                              ? (role) =>
+                                  onSetPlaylistAlbumRole(
+                                    playlist.id,
+                                    album.id,
+                                    role,
+                                  )
+                              : undefined
+                          }
+                          onTagClick={(tag) => {
+                            if (activeView === "playlist") {
+                              setPlaylistAlbumFilter((prev) => ({
+                                ...prev,
+                                tags: toggleFilterValue(prev.tags, tag),
+                              }));
+                            } else {
+                              onCycleTag(tag, "includeAll");
+                            }
+                          }}
+                          onSectionClick={
+                            activeView === "playlist"
+                              ? (sec) => {
+                                  setPlaylistAlbumFilter((prev) => ({
+                                    ...prev,
+                                    sections: [],
+                                  }));
+                                  setSelectedSection((prev) =>
+                                    prev === sec ? null : sec,
+                                  );
+                                }
+                              : undefined
+                          }
+                          onMoveUp={
+                            playlist && section.allowReorder
+                              ? () =>
+                                  moveItemInScope(
+                                    scopeIds,
+                                    section.key,
+                                    idx,
+                                    idx - 1,
+                                  )
+                              : undefined
+                          }
+                          onMoveDown={
+                            playlist && section.allowReorder
+                              ? () =>
+                                  moveItemInScope(
+                                    scopeIds,
+                                    section.key,
+                                    idx,
+                                    idx + 1,
+                                  )
+                              : undefined
+                          }
+                          onMoveTop={
+                            playlist && section.allowReorder
+                              ? () =>
+                                  moveItemToScopeEdge(
+                                    scopeIds,
+                                    section.key,
+                                    album.id,
+                                    "top",
+                                  )
+                              : undefined
+                          }
+                          onMoveBottom={
+                            playlist && section.allowReorder
+                              ? () =>
+                                  moveItemToScopeEdge(
+                                    scopeIds,
+                                    section.key,
+                                    album.id,
+                                    "bottom",
+                                  )
+                              : undefined
+                          }
+                          onRemoveFromPlaylist={
+                            playlist
+                              ? () =>
+                                  onRemoveFromPlaylist(playlist.id, album.id)
+                              : undefined
+                          }
+                          draggable={section.allowReorder && Boolean(playlist)}
+                          onDragStart={() =>
+                            setDragState({
+                              scopeKey: section.key,
+                              albumId: album.id,
+                            })
+                          }
+                          onDragOver={(e) => {
+                            if (section.allowReorder) {
+                              e.preventDefault();
+                              if (
+                                showGroupedSections &&
+                                dragOverSectionKey !== section.key
+                              ) {
+                                setDragOverSectionKey(section.key);
+                              }
+                            }
+                          }}
+                          onDrop={() => {
+                            if (playlist && section.allowReorder && dragState) {
+                              if (showGroupedSections) {
+                                dropAlbumIntoSection(
+                                  dragState.albumId,
+                                  dragState.scopeKey,
+                                  section.key,
+                                  album.id,
+                                );
+                              } else if (dragState.scopeKey === section.key) {
+                                const fromIdx = scopeIds.indexOf(
+                                  dragState.albumId,
+                                );
+                                if (fromIdx !== -1 && fromIdx !== idx) {
+                                  moveItemInScope(
+                                    scopeIds,
+                                    section.key,
+                                    fromIdx,
+                                    idx,
+                                  );
+                                }
+                              }
+                            }
+                            setDragState(null);
+                            setDragOverSectionKey(null);
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             );
           })}
         </div>

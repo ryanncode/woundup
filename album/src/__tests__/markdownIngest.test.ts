@@ -338,4 +338,69 @@ Intro paragraph line two.
       { type: "list", ordered: false, items: ["Bullet one", "Bullet two"] },
     ]);
   });
+
+  it("uses ## headings as subsections when only ## exist, and ### when both ## and ### exist", () => {
+    const h2OnlyMd = `# H2 Only Playlist
+
+## Alpha Section
+* **Artist A – *Album A***
+  https://www.youtube.com/watch?v=aaaaaaaaaaa
+
+## Beta Section
+* **Artist B – *Album B***
+  https://www.youtube.com/watch?v=bbbbbbbbbbb
+`;
+    const parsedH2 = parseMarkdownPlaylist("h2-only.playlist.md", h2OnlyMd);
+    expect(parsedH2.sectionOrder).toEqual(["Alpha Section", "Beta Section"]);
+    expect(parsedH2.items[0].sections).toEqual(["Alpha Section"]);
+    expect(parsedH2.items[1].sections).toEqual(["Beta Section"]);
+
+    const h2Records = parsedMarkdownToRecords(parsedH2);
+    expect(h2Records.playlist.sectionOrder).toEqual([
+      "Alpha Section",
+      "Beta Section",
+    ]);
+
+    const h2AndH3Md = `# Nested Playlist
+
+## Parent Group One
+* **Root Artist – *Root Album***
+  https://www.youtube.com/watch?v=rrrrrrrrrrr
+
+### First Child
+* **Child One – *Album One***
+  https://www.youtube.com/watch?v=11111111111
+
+### Second Child
+* **Child Two – *Album Two***
+  https://www.youtube.com/watch?v=22222222222
+
+## Parent Group Two
+* **Orphan Artist – *Back Cat Album***
+  https://www.youtube.com/watch?v=ooooooooooo
+
+### Third Child
+* **Child Three – *Album Three***
+  https://www.youtube.com/watch?v=33333333333
+`;
+    const parsedH3 = parseMarkdownPlaylist("nested.playlist.md", h2AndH3Md);
+    expect(parsedH3.sectionOrder).toEqual([
+      "First Child",
+      "Second Child",
+      "Third Child",
+    ]);
+    const byTitle = new Map(parsedH3.items.map((i) => [i.title, i.sections]));
+    expect(byTitle.get("Root Album")).toBeUndefined();
+    expect(byTitle.get("Album One")).toEqual(["First Child"]);
+    expect(byTitle.get("Album Two")).toEqual(["Second Child"]);
+    expect(byTitle.get("Back Cat Album")).toBeUndefined();
+    expect(byTitle.get("Album Three")).toEqual(["Third Child"]);
+
+    const h3Records = parsedMarkdownToRecords(parsedH3);
+    expect(h3Records.playlist.sectionOrder).toEqual([
+      "First Child",
+      "Second Child",
+      "Third Child",
+    ]);
+  });
 });

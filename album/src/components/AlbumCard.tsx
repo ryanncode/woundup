@@ -55,6 +55,8 @@ interface AlbumCardProps {
   arcRole?: PlaylistArcRole;
   axes?: string[];
   sections?: string[];
+  availableSections?: string[];
+  primarySection?: string | null;
   showTierControl?: boolean;
   onPlay: () => void;
   onQueueNext: () => void;
@@ -65,6 +67,7 @@ interface AlbumCardProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onCycleTier?: () => void;
   onChangeArcRole?: (role?: PlaylistArcRole) => void;
+  onChangeSection?: (section: string | null) => void;
   onTagClick?: (tag: string) => void;
   onSectionClick?: (section: string) => void;
   onMoveUp?: () => void;
@@ -184,6 +187,8 @@ function ExpandedAlbumDetails({
   playLabel,
   stats,
   sections,
+  availableSections,
+  primarySection = null,
   arcRole,
   axes,
   safeSourceUrl,
@@ -195,6 +200,7 @@ function ExpandedAlbumDetails({
   showRowControls = false,
   onCycleTier,
   onChangeArcRole,
+  onChangeSection,
   onSectionClick,
   onTagClick,
   onMoveUp,
@@ -211,6 +217,8 @@ function ExpandedAlbumDetails({
   playLabel: string;
   stats?: AlbumPlaybackStats;
   sections?: string[];
+  availableSections?: string[];
+  primarySection?: string | null;
   arcRole?: PlaylistArcRole;
   axes?: string[];
   safeSourceUrl?: string;
@@ -222,6 +230,7 @@ function ExpandedAlbumDetails({
   showRowControls?: boolean;
   onCycleTier?: () => void;
   onChangeArcRole?: (role?: PlaylistArcRole) => void;
+  onChangeSection?: (section: string | null) => void;
   onSectionClick?: (section: string) => void;
   onTagClick?: (tag: string) => void;
   onMoveUp?: () => void;
@@ -261,6 +270,7 @@ function ExpandedAlbumDetails({
         isPlaylistOrderMode ||
         onEdit ||
         onRemoveFromPlaylist)) ||
+    Boolean(onChangeSection && availableSections && availableSections.length > 0) ||
     (isPlaylistOrderMode && (onMoveTop || onMoveBottom)) ||
     Boolean(safeSourceUrl);
 
@@ -461,6 +471,23 @@ function ExpandedAlbumDetails({
               ))}
             </select>
           )}
+          {onChangeSection &&
+            availableSections &&
+            availableSections.length > 0 && (
+              <select
+                value={primarySection ?? ""}
+                onChange={(e) => onChangeSection(e.target.value || null)}
+                aria-label="Sub section"
+                className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-teal-300 max-w-48"
+              >
+                <option value="">Section: Back Catalogue</option>
+                {availableSections.map((sec) => (
+                  <option key={sec} value={sec}>
+                    § {sec}
+                  </option>
+                ))}
+              </select>
+            )}
           {showRowControls && isPlaylistOrderMode && (
             <>
               <button
@@ -571,6 +598,8 @@ export function AlbumCard({
   arcRole,
   axes,
   sections,
+  availableSections,
+  primarySection = null,
   showTierControl = false,
   onPlay,
   onQueueNext,
@@ -578,6 +607,7 @@ export function AlbumCard({
   onLinkYouTubeUrl,
   onCycleTier,
   onChangeArcRole,
+  onChangeSection,
   onTagClick,
   onSectionClick,
   onMoveUp,
@@ -787,10 +817,13 @@ export function AlbumCard({
               tier={tier}
               arcRole={arcRole}
               axes={axes}
+              availableSections={availableSections}
+              primarySection={primarySection}
               showTierControl={showTierControl}
               showRowControls
               onCycleTier={onCycleTier}
               onChangeArcRole={onChangeArcRole}
+              onChangeSection={onChangeSection}
               onSectionClick={onSectionClick}
               onTagClick={onTagClick}
               onMoveUp={onMoveUp}
@@ -921,6 +954,8 @@ export function AlbumCard({
             playLabel={playLabel}
             stats={stats}
             sections={sections}
+            availableSections={availableSections}
+            primarySection={primarySection}
             arcRole={arcRole}
             axes={axes}
             safeSourceUrl={safeSourceUrl}
@@ -931,6 +966,7 @@ export function AlbumCard({
             onTagClick={onTagClick}
             onMoveTop={onMoveTop}
             onMoveBottom={onMoveBottom}
+            onChangeSection={onChangeSection}
             onLinkYouTubeUrl={onLinkYouTubeUrl}
             compactLinker
           />

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  BACK_CATALOGUE_LABEL,
+  BACK_CATALOGUE_SECTION,
   EMPTY_PLAYLIST_ALBUM_FILTER,
   EMPTY_PLAYLIST_FILTER,
   collectPlaylistSectionFacets,
@@ -8,6 +10,8 @@ import {
   countActivePlaylistFilters,
   filterPlaylistAlbums,
   filterPlaylists,
+  groupPlaylistAlbumsBySection,
+  reorderPlaylistBySectionOrder,
 } from "../rotation/filter";
 import {
   parseMarkdownPlaylist,
@@ -201,8 +205,8 @@ describe("playlist subsection extraction & filtered rotation", () => {
     const secFacets = collectPlaylistSectionFacets(mdPlaylist, mdAlbums);
     expect(secFacets).toEqual([
       { section: "Neoclassical & Solo Piano", count: 1 },
-      { section: "Intersection", count: 1 },
       { section: "Nordic Noir & Jazz", count: 1 },
+      { section: "Intersection", count: 1 },
     ]);
 
     expect(
@@ -301,5 +305,145 @@ describe("playlist subsection extraction & filtered rotation", () => {
     expect(state.rotationPlaylistId).toBe(pl.id);
     expect(state.rotationQueue).toEqual([alb2.id]);
     expect(state.currentAlbumId).toBe(alb2.id);
+  });
+
+  it("groups sections with empty sectionOrder entries and Back Catalogue last, supports section reorder/rename/remove, and preserves displayed rotation order", async () => {
+    const mkAlb = (id: string, title: string, tags: string[]): AlbumRecord => ({
+      id,
+      title,
+      artist: `Artist ${id}`,
+      youtubePlaylistId: `OLAK5uy_${id}`,
+      tags,
+      linkStatus: "ok",
+      addedAt: "2026-12-01T00:00:00.000Z",
+    });
+
+    const a1 = mkAlb("a1", "One", ["warm"]);
+    const a2 = mkAlb("a2", "Two", ["cool"]);
+    const a3 = mkAlb("a3", "Three", ["cool"]);
+    const a4 = mkAlb("a4", "Back One", ["warm"]);
+    const all = [a1, a2, a3, a4];
+
+    const pl: GenrePlaylist = {
+      id: "pl_sections",
+      name: "Sectioned",
+      description: "",
+      tags: [],
+      rotationMode: "sequential",
+      albumIds: [a1.id, a4.id, a2.id, a3.id],
+      sectionOrder: ["Opening", "Empty Draft", "Peak"],
+      albumSections: {
+        [a1.id]: ["Opening"],
+        [a2.id]: ["Peak"],
+        [a3.id]: ["Peak"],
+      },
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    const grouped = groupPlaylistAlbumsBySection(pl, all, {
+      includeEmptySections: true,
+    });
+    expect(grouped.groups.map((g) => g.key)).toEqual([
+      "Opening",
+      "Empty Draft",
+      "Peak",
+      BACK_CATALOGUE_SECTION,
+    ]);
+    expect(grouped.groups[1].albums).toEqual([]);
+    expect(grouped.groups[3].label).toBe(BACK_CATALOGUE_LABEL);
+    expect(grouped.groups[3].albums.map((a) => a.id)).toEqual([a4.id]);
+    expect(grouped.backCatalogueCount).toBe(1);
+
+    // Filter strictly to Back Catalogue and combine with secondary tag filter
+    expect(
+      filterPlaylistAlbums(pl, all, {
+        sections: [BACK_CATALOGUE_SECTION],
+      }).map((a) => a.id),
+    ).toEqual([a4.id]);
+    expect(
+      filterPlaylistAlbums(pl, all, {
+        sections: [BACK_CATALOGUE_SECTION],
+        tags: ["cool"],
+      }),
+    ).toEqual([]);
+
+    // Reorder playlist albumIds stably by sectionOrder with Back Catalogue pinned last
+    expect(
+      reorderPlaylistBySectionOrder(pl.albumIds, pl, ["Peak", "Opening"]),
+    ).toEqual([a2.id, a3.id, a1.id, a4.id]);
+
+    useAlbumStore.setState({
+      hydrated: true,
+      albums: all,
+      playlists: [pl],
+      history: [],
+      rotationQueue: [],
+      rotationPlaylistId: null,
+      currentAlbumId: null,
+      playbackNonce: 0,
+    });
+
+    // Move "Peak" up past "Empty Draft" then past "Opening"
+    await useAlbumStore.getState().movePlaylistSection(pl.id, "Peak", "up");
+    await useAlbumStore.getState().movePlaylistSection(pl.id, "Peak", "up");
+    let updated = useAlbumStore.getState().playlists.find((p) => p.id === pl.id)!;
+    expect(updated.sectionOrder).toEqual(["Peak", "Opening", "Empty Draft"]);
+    expect(updated.albumIds).toEqual([a2.id, a3.id, a1.id, a4.id]);
+
+    // Displayed rotation order matches subsetAlbumIds order strictly
+    useAlbumStore
+      .getState()
+      .startPlaylistRotation(pl.id, undefined, [a3.id, a1.id, a4.id]);
+    expect(useAlbumStore.getState().rotationQueue).toEqual([
+      a3.id,
+      a1.id,
+      a4.id,
+    ]);
+
+    // Assign a Back Catalogue album into a named section, then move another back to Back Catalogue
+    await useAlbumStore
+      .getState()
+      .setPlaylistAlbumSection(pl.id, a4.id, "Opening");
+    updated = useAlbumStore.getState().playlists.find((p) => p.id === pl.id)!;
+    expect(updated.albumSections?.[a4.id]).toEqual(["Opening"]);
+
+    await useAlbumStore.getState().setPlaylistAlbumSection(pl.id, a1.id, null);
+    updated = useAlbumStore.getState().playlists.find((p) => p.id === pl.id)!;
+    expect(updated.albumSections?.[a1.id]).toBeUndefined();
+
+    // Rename "Peak" -> "Climax" and remove "Opening" (its album falls into Back Catalogue, not deleted)
+    await useAlbumStore.getState().updatePlaylist(pl.id, {
+      sectionOrder: ["Climax", "Empty Draft"],
+      sectionRenames: { Peak: "Climax" },
+      removedSections: ["Opening"],
+    });
+    updated = useAlbumStore.getState().playlists.find((p) => p.id === pl.id)!;
+    expect(updated.sectionOrder).toEqual(["Climax", "Empty Draft"]);
+    expect(updated.albumSections?.[a2.id]).toEqual(["Climax"]);
+    expect(updated.albumSections?.[a4.id]).toBeUndefined();
+    expect(updated.albumIds).toHaveLength(4);
+    expect(updated.albumIds.slice(0, 2)).toEqual([a2.id, a3.id]);
+
+    // Atomic cross-section drop updates order and section in one step (including moving to Back Catalogue)
+    await useAlbumStore
+      .getState()
+      .setPlaylistAlbumOrder(pl.id, [a3.id, a2.id, a1.id, a4.id], {
+        albumId: a2.id,
+        section: "Empty Draft",
+      });
+    updated = useAlbumStore.getState().playlists.find((p) => p.id === pl.id)!;
+    expect(updated.albumIds).toEqual([a3.id, a2.id, a1.id, a4.id]);
+    expect(updated.albumSections?.[a2.id]).toEqual(["Empty Draft"]);
+
+    await useAlbumStore
+      .getState()
+      .setPlaylistAlbumOrder(pl.id, [a3.id, a1.id, a4.id, a2.id], {
+        albumId: a2.id,
+        section: null,
+      });
+    updated = useAlbumStore.getState().playlists.find((p) => p.id === pl.id)!;
+    expect(updated.albumIds).toEqual([a3.id, a1.id, a4.id, a2.id]);
+    expect(updated.albumSections?.[a2.id]).toBeUndefined();
   });
 });

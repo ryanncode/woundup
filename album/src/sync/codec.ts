@@ -304,6 +304,19 @@ export function mergeLibraries(
         if (Object.keys(out).length > 0) mergedSections = out;
       }
 
+      let mergedSectionOrder: string[] | undefined;
+      if (existing.sectionOrder || incPl.sectionOrder) {
+        const ordered = Array.from(
+          new Set([
+            ...(existing.sectionOrder ?? []),
+            ...(incPl.sectionOrder ?? []),
+          ]),
+        )
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (ordered.length > 0) mergedSectionOrder = ordered;
+      }
+
       let mergedAxes: Record<string, string[]> | undefined;
       if (existing.albumAxes || incPl.albumAxes) {
         const out: Record<string, string[]> = {};
@@ -333,6 +346,7 @@ export function mergeLibraries(
             ? { ...(existing.albumTiers ?? {}), ...(incPl.albumTiers ?? {}) }
             : undefined,
         albumSections: mergedSections,
+        sectionOrder: mergedSectionOrder,
         albumRoles: mergedRoles,
         albumAxes: mergedAxes,
         timeSlot: incPl.timeSlot ?? existing.timeSlot,

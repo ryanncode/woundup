@@ -1,4 +1,4 @@
-const CACHE_VERSION = "woundup-album-v1";
+const CACHE_VERSION = "woundup-album-v2";
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
 const ARTWORK_CACHE = `${CACHE_VERSION}-artwork`;
@@ -95,8 +95,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Only handle same-origin requests from here on
-  if (url.origin !== self.location.origin) return;
+  // Only handle same-origin requests from here on, and never cache localhost dev chunks
+  if (
+    url.origin !== self.location.origin ||
+    url.hostname === "localhost" ||
+    url.hostname === "127.0.0.1"
+  ) {
+    return;
+  }
 
   // Navigation requests under /album/: Network-first with cached shell fallback
   if (request.mode === "navigate" && url.pathname.startsWith("/album")) {
