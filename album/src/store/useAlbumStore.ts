@@ -61,15 +61,18 @@ import {
   isAlbumPlayable,
   isValidYouTubePlaylistId,
   isValidYouTubeVideoId,
+  normalizeExternalLinks,
   normalizeScaleRating,
   normalizeStringList,
   normalizeTags,
   sanitizeCoverUrl,
   sanitizeHttpUrl,
+  sanitizeSoundCloudUrl,
   type AlbumKind,
   type AlbumLinkStatus,
   type AlbumRecord,
   type AlbumSettings,
+  type ExternalPlatformLinks,
   type GenrePlaylist,
   type LibraryDocument,
   type PlaybackEvent,
@@ -83,6 +86,7 @@ import {
   type TimeSlot,
   type VocalPresence,
 } from "../types/schema";
+import { parseSoundCloudInput } from "../soundcloud/widgetApi";
 import {
   deriveFallbackCoverUrl,
   parseYouTubeInput,
@@ -324,6 +328,8 @@ interface AlbumStoreState {
       kind?: AlbumKind;
       youtubePlaylistId?: string;
       youtubeVideoId?: string;
+      soundcloudUrl?: string;
+      externalLinks?: ExternalPlatformLinks;
       sourceUrl?: string;
       coverUrl?: string;
       tags: string[];
@@ -1223,18 +1229,22 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const youtubeVideoId = isValidYouTubeVideoId(input.youtubeVideoId)
       ? input.youtubeVideoId!.trim()
       : undefined;
+    const soundcloudUrl = sanitizeSoundCloudUrl(input.soundcloudUrl);
     const id = canonicalAlbumId({
       id: input.id,
       youtubePlaylistId,
       youtubeVideoId,
+      soundcloudUrl,
       artist: input.artist,
       title: input.title,
     });
     const existing = get().albums.find((a) => a.id === id);
-    const hasYt = Boolean(youtubePlaylistId || youtubeVideoId);
-    const safeSourceUrl = hasYt
+    const hasPlayable = Boolean(
+      youtubePlaylistId || youtubeVideoId || soundcloudUrl,
+    );
+    const safeSourceUrl = hasPlayable
       ? sanitizeHttpUrl(input.sourceUrl) ??
-        buildSourceUrl({ youtubePlaylistId, youtubeVideoId })
+        buildSourceUrl({ youtubePlaylistId, youtubeVideoId, soundcloudUrl })
       : undefined;
 
     const record: AlbumRecord = {
@@ -1246,10 +1256,17 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       kind: input.kind ?? existing?.kind,
       youtubePlaylistId,
       youtubeVideoId,
+      soundcloudUrl,
+      externalLinks:
+        "externalLinks" in input
+          ? normalizeExternalLinks(input.externalLinks)
+          : existing?.externalLinks,
       sourceUrl: safeSourceUrl,
       coverUrl: deriveFallbackCoverUrl({
         coverUrl: sanitizeCoverUrl(input.coverUrl ?? existing?.coverUrl),
-        youtubeVideoId: youtubeVideoId ?? existing?.youtubeVideoId,
+        youtubeVideoId:
+          youtubeVideoId ??
+          (soundcloudUrl ? undefined : existing?.youtubeVideoId),
       }),
       tags: normalizeTags(input.tags),
       notes: input.notes?.trim() || undefined,
@@ -1298,7 +1315,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           : existing?.themes,
       trackCount: input.trackCount ?? existing?.trackCount,
       durationSeconds: input.durationSeconds ?? existing?.durationSeconds,
-      linkStatus: hasYt
+      linkStatus: hasPlayable
         ? existing?.linkStatus === "unlinked" || !existing?.linkStatus
           ? "unverified"
           : existing.linkStatus
@@ -1322,12 +1339,13 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   linkAlbumToYouTubeUrl: async (albumId, rawUrlOrId) => {
-    const parsed = parseYouTubeInput(rawUrlOrId);
-    if (!parsed) {
+    const parsedYt = parseYouTubeInput(rawUrlOrId);
+    const parsedSc = !parsedYt ? parseSoundCloudInput(rawUrlOrId) : null;
+    if (!parsedYt && !parsedSc) {
       return {
         ok: false,
         error:
-          "Enter a valid YouTube / YouTube Music album URL or OLAK5uy_ ID.",
+          "Enter a valid YouTube / YT Music URL, OLAK5uy_ ID, or SoundCloud track/set URL.",
       };
     }
 
@@ -1337,11 +1355,16 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       return { ok: false, error: "Album not found." };
     }
 
-    const targetId = parsed.canonicalId;
+    const targetId = parsedYt ? parsedYt.canonicalId : parsedSc!.canonicalId;
     const existingTarget =
       targetId !== albumId
         ? state.albums.find((a) => a.id === targetId)
         : undefined;
+
+    const mergedExternalLinks = normalizeExternalLinks({
+      ...sourceAlbum.externalLinks,
+      ...existingTarget?.externalLinks,
+    });
 
     const mergedAlbum: AlbumRecord = {
       ...(existingTarget ?? sourceAlbum),
@@ -1353,13 +1376,17 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           : sourceAlbum.artist,
       year: existingTarget?.year ?? sourceAlbum.year,
       kind: existingTarget?.kind ?? sourceAlbum.kind,
-      youtubePlaylistId: parsed.youtubePlaylistId,
-      youtubeVideoId: parsed.youtubeVideoId,
-      sourceUrl: parsed.sourceUrl,
-      coverUrl: deriveFallbackCoverUrl({
-        coverUrl: existingTarget?.coverUrl ?? sourceAlbum.coverUrl,
-        youtubeVideoId: parsed.youtubeVideoId,
-      }),
+      youtubePlaylistId: parsedYt?.youtubePlaylistId,
+      youtubeVideoId: parsedYt?.youtubeVideoId,
+      soundcloudUrl: parsedSc?.soundcloudUrl,
+      externalLinks: mergedExternalLinks,
+      sourceUrl: parsedYt ? parsedYt.sourceUrl : parsedSc!.sourceUrl,
+      coverUrl: parsedYt
+        ? deriveFallbackCoverUrl({
+            coverUrl: existingTarget?.coverUrl ?? sourceAlbum.coverUrl,
+            youtubeVideoId: parsedYt.youtubeVideoId,
+          })
+        : (existingTarget?.coverUrl ?? sourceAlbum.coverUrl),
       tags: normalizeTags([
         ...(existingTarget?.tags ?? []),
         ...sourceAlbum.tags,
@@ -1440,7 +1467,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       ),
       currentAlbumId:
         state.currentAlbumId === albumId ? targetId : state.currentAlbumId,
-      syncNotice: `Linked "${mergedAlbum.title}" to YouTube.`,
+      syncNotice: `Linked "${mergedAlbum.title}" to ${parsedSc ? "SoundCloud" : "YouTube"}.`,
     });
 
     await putAlbum(mergedAlbum);

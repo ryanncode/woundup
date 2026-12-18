@@ -46,6 +46,14 @@ export interface ReferenceLink {
   url: string;
 }
 
+export type ExternalPlatformKey =
+  | "spotify"
+  | "appleMusic"
+  | "bandcamp"
+  | "soundcloud";
+
+export type ExternalPlatformLinks = Partial<Record<ExternalPlatformKey, string>>;
+
 export interface AlbumRecord {
   id: string;
   title: string;
@@ -54,6 +62,8 @@ export interface AlbumRecord {
   kind?: AlbumKind;
   youtubePlaylistId?: string;
   youtubeVideoId?: string;
+  soundcloudUrl?: string;
+  externalLinks?: ExternalPlatformLinks;
   sourceUrl?: string;
   coverUrl?: string;
   tags: string[];
@@ -217,6 +227,8 @@ const ALBUM_KNOWN_KEYS = new Set([
   "kind",
   "youtubePlaylistId",
   "youtubeVideoId",
+  "soundcloudUrl",
+  "externalLinks",
   "sourceUrl",
   "coverUrl",
   "tags",
@@ -267,7 +279,133 @@ const TRUSTED_COVER_HOSTS = new Set([
   "lh3.googleusercontent.com",
   "yt3.googleusercontent.com",
   "yt3.ggpht.com",
+  "i1.sndcdn.com",
+  "i2.sndcdn.com",
+  "i3.sndcdn.com",
+  "i4.sndcdn.com",
 ]);
+
+const SOUNDCLOUD_RESERVED_SEGMENTS = new Set([
+  "discover",
+  "search",
+  "stream",
+  "feed",
+  "you",
+  "settings",
+  "pages",
+  "upload",
+  "pro",
+  "go",
+  "charts",
+  "tags",
+  "notifications",
+  "messages",
+  "people",
+]);
+
+export const EXTERNAL_PLATFORM_KEYS: readonly ExternalPlatformKey[] = [
+  "spotify",
+  "appleMusic",
+  "bandcamp",
+  "soundcloud",
+];
+
+/** Normalizes and validates a SoundCloud track or set URL suitable for the embedded Widget API. */
+export function sanitizeSoundCloudUrl(
+  rawUrl?: string | null,
+): string | undefined {
+  if (!rawUrl) return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || hasControlChars(trimmed)) return undefined;
+
+  let url: URL;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    url = new URL(withScheme);
+  } catch {
+    return undefined;
+  }
+
+  if (
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    url.username ||
+    url.password
+  ) {
+    return undefined;
+  }
+
+  const host = url.hostname.toLowerCase().replace(/^(?:www|m)\./, "");
+  if (host !== "soundcloud.com") return undefined;
+
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length < 2) return undefined;
+  if (SOUNDCLOUD_RESERVED_SEGMENTS.has(parts[0].toLowerCase())) {
+    return undefined;
+  }
+  if (parts[1].toLowerCase() === "sets" && parts.length < 3) {
+    return undefined;
+  }
+
+  // Strip tracking query params; allow secret_token only for private links.
+  const cleanPath = `/${parts.map((p) => encodeURIComponent(decodeURIComponent(p))).join("/")}`;
+  const secretToken = url.searchParams.get("secret_token")?.trim();
+  const safeQuery =
+    secretToken && /^[A-Za-z0-9_-]{3,64}$/.test(secretToken)
+      ? `?secret_token=${encodeURIComponent(secretToken)}`
+      : "";
+  return `https://soundcloud.com${cleanPath}${safeQuery}`;
+}
+
+export function isSoundCloudSetUrl(rawUrl?: string | null): boolean {
+  const safe = sanitizeSoundCloudUrl(rawUrl);
+  if (!safe) return false;
+  try {
+    const parts = new URL(safe).pathname.split("/").filter(Boolean);
+    return parts.length >= 3 && parts[1].toLowerCase() === "sets";
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeExternalLinks(
+  raw: unknown,
+): ExternalPlatformLinks | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: ExternalPlatformLinks = {};
+  let count = 0;
+  for (const key of EXTERNAL_PLATFORM_KEYS) {
+    const val = asOptionalString(raw[key]);
+    if (!val) continue;
+    const safe =
+      key === "soundcloud"
+        ? (sanitizeSoundCloudUrl(val) ?? sanitizeHttpUrl(val))
+        : sanitizeHttpUrl(val);
+    if (safe) {
+      out[key] = safe;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function buildSoundCloudAlbumId(soundcloudUrl: string): string {
+  const safe = sanitizeSoundCloudUrl(soundcloudUrl);
+  if (!safe) return generateId("sc");
+  try {
+    const u = new URL(safe);
+    const parts = u.pathname
+      .split("/")
+      .filter(Boolean)
+      .map((p) => slugifyPart(decodeURIComponent(p)))
+      .filter(Boolean);
+    const slug = parts.join("--").slice(0, 110);
+    return slug ? `sc:${slug}` : generateId("sc");
+  } catch {
+    return generateId("sc");
+  }
+}
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -418,9 +556,14 @@ export function buildPendingAlbumId(artist: string, title: string): string {
   return `pending:${artistSlug}--${titleSlug}`;
 }
 
-export function isAlbumPlayable(album: Pick<AlbumRecord, "youtubePlaylistId" | "youtubeVideoId" | "linkStatus">): boolean {
+export function isAlbumPlayable(
+  album: Pick<
+    AlbumRecord,
+    "youtubePlaylistId" | "youtubeVideoId" | "soundcloudUrl" | "linkStatus"
+  >,
+): boolean {
   return Boolean(
-    (album.youtubePlaylistId || album.youtubeVideoId) &&
+    (album.youtubePlaylistId || album.youtubeVideoId || album.soundcloudUrl) &&
       album.linkStatus !== "unlinked",
   );
 }
@@ -435,12 +578,16 @@ export function generateId(prefix: string): string {
 export function buildSourceUrl(ids: {
   youtubePlaylistId?: string;
   youtubeVideoId?: string;
+  soundcloudUrl?: string;
 }): string | undefined {
   if (ids.youtubePlaylistId) {
     return `https://music.youtube.com/playlist?list=${encodeURIComponent(ids.youtubePlaylistId)}`;
   }
   if (ids.youtubeVideoId) {
     return `https://www.youtube.com/watch?v=${encodeURIComponent(ids.youtubeVideoId)}`;
+  }
+  if (ids.soundcloudUrl) {
+    return sanitizeSoundCloudUrl(ids.soundcloudUrl);
   }
   return undefined;
 }
@@ -449,6 +596,7 @@ export function canonicalAlbumId(input: {
   id?: string;
   youtubePlaylistId?: string;
   youtubeVideoId?: string;
+  soundcloudUrl?: string;
   artist?: string;
   title?: string;
 }): string {
@@ -458,6 +606,9 @@ export function canonicalAlbumId(input: {
   }
   if (input.youtubeVideoId && input.youtubeVideoId.trim()) {
     return `ytv:${input.youtubeVideoId.trim()}`;
+  }
+  if (input.soundcloudUrl && sanitizeSoundCloudUrl(input.soundcloudUrl)) {
+    return buildSoundCloudAlbumId(input.soundcloudUrl);
   }
   if (input.title && input.title.trim()) {
     return buildPendingAlbumId(input.artist ?? "", input.title);
@@ -515,10 +666,17 @@ export function normalizeAlbumRecord(
     return { warning: "Skipped album entry missing required 'title'." };
   }
 
+  const rawSoundCloudUrl = asOptionalString(raw.soundcloudUrl);
+  const soundcloudUrl = rawSoundCloudUrl
+    ? sanitizeSoundCloudUrl(rawSoundCloudUrl)
+    : undefined;
+  const externalLinks = normalizeExternalLinks(raw.externalLinks);
+
   const rawSourceUrl = asOptionalString(raw.sourceUrl);
   const safeSourceUrl = sanitizeHttpUrl(rawSourceUrl);
   const sourceUrl =
-    safeSourceUrl ?? buildSourceUrl({ youtubePlaylistId, youtubeVideoId });
+    safeSourceUrl ??
+    buildSourceUrl({ youtubePlaylistId, youtubeVideoId, soundcloudUrl });
 
   const rawCoverUrl = asOptionalString(raw.coverUrl);
   const safeCoverUrl = sanitizeCoverUrl(rawCoverUrl);
@@ -530,6 +688,9 @@ export function normalizeAlbumRecord(
   if (rawVideoId && !youtubeVideoId) {
     warnings.push(`Ignored invalid youtubeVideoId on "${title}".`);
   }
+  if (rawSoundCloudUrl && !soundcloudUrl) {
+    warnings.push(`Ignored invalid soundcloudUrl on "${title}".`);
+  }
   if (rawSourceUrl && !safeSourceUrl) {
     warnings.push(`Removed unsafe sourceUrl on "${title}".`);
   }
@@ -537,9 +698,11 @@ export function normalizeAlbumRecord(
     warnings.push(`Removed untrusted coverUrl on "${title}".`);
   }
 
-  const hasYouTubeSource = Boolean(youtubePlaylistId || youtubeVideoId);
+  const hasPlayableSource = Boolean(
+    youtubePlaylistId || youtubeVideoId || soundcloudUrl,
+  );
   const rawLinkStatus = asOptionalString(raw.linkStatus);
-  const linkStatus: AlbumLinkStatus = !hasYouTubeSource
+  const linkStatus: AlbumLinkStatus = !hasPlayableSource
     ? "unlinked"
     : rawLinkStatus && VALID_LINK_STATUSES.has(rawLinkStatus)
       ? (rawLinkStatus as AlbumLinkStatus)
@@ -564,6 +727,7 @@ export function normalizeAlbumRecord(
       id: asOptionalString(raw.id),
       youtubePlaylistId,
       youtubeVideoId,
+      soundcloudUrl,
       artist,
       title,
     }),
@@ -573,6 +737,8 @@ export function normalizeAlbumRecord(
     kind,
     youtubePlaylistId,
     youtubeVideoId,
+    soundcloudUrl,
+    externalLinks,
     sourceUrl,
     coverUrl:
       safeCoverUrl ??

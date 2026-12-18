@@ -280,12 +280,21 @@ export function applySinglePlaylistDocument(
       touchedAlbums.push(incAlbum);
       albumsAdded += 1;
     } else {
-      const sameYouTubeTarget =
+      const sameSourceTarget =
         existing.youtubePlaylistId === incAlbum.youtubePlaylistId &&
-        existing.youtubeVideoId === incAlbum.youtubeVideoId;
+        existing.youtubeVideoId === incAlbum.youtubeVideoId &&
+        existing.soundcloudUrl === incAlbum.soundcloudUrl;
       const mergedAlbum: AlbumRecord = {
         ...existing,
         ...incAlbum,
+        soundcloudUrl:
+          incAlbum.soundcloudUrl !== undefined
+            ? incAlbum.soundcloudUrl
+            : existing.soundcloudUrl,
+        externalLinks:
+          incAlbum.externalLinks !== undefined
+            ? incAlbum.externalLinks
+            : existing.externalLinks,
         notes: incAlbum.notes !== undefined ? incAlbum.notes : existing.notes,
         year: incAlbum.year !== undefined ? incAlbum.year : existing.year,
         kind: incAlbum.kind !== undefined ? incAlbum.kind : existing.kind,
@@ -325,13 +334,13 @@ export function applySinglePlaylistDocument(
             ? incAlbum.sourceUrl
             : existing.sourceUrl,
         tags: incAlbum.tags,
-        linkStatus: sameYouTubeTarget
+        linkStatus: sameSourceTarget
           ? incAlbum.linkStatus === "unverified" &&
             existing.linkStatus !== "unlinked"
             ? existing.linkStatus
             : incAlbum.linkStatus
           : incAlbum.linkStatus,
-        linkErrorCode: sameYouTubeTarget ? existing.linkErrorCode : undefined,
+        linkErrorCode: sameSourceTarget ? existing.linkErrorCode : undefined,
         addedAt: existing.addedAt,
         extra:
           existing.extra || incAlbum.extra
@@ -461,6 +470,14 @@ export function mergeLibraries(
         textures: unionOptionalTags(existing.textures, incAlbum.textures),
         themes: unionOptionalTags(existing.themes, incAlbum.themes),
         coverUrl: incAlbum.coverUrl ?? existing.coverUrl,
+        soundcloudUrl: incAlbum.soundcloudUrl ?? existing.soundcloudUrl,
+        externalLinks:
+          existing.externalLinks || incAlbum.externalLinks
+            ? {
+                ...(existing.externalLinks ?? {}),
+                ...(incAlbum.externalLinks ?? {}),
+              }
+            : undefined,
         tags: normalizeTags([...existing.tags, ...incAlbum.tags]),
         addedAt: existing.addedAt,
         extra:

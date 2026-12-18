@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { AlbumPlaybackStats } from "../rotation/filter";
 import {
+  EXTERNAL_PLATFORM_KEYS,
   isAlbumPlayable,
   sanitizeHttpUrl,
   type AlbumRecord,
@@ -30,6 +31,7 @@ import { MarkdownProse } from "./MarkdownProse";
 import {
   ARC_ROLE_LABELS,
   AlbumArtwork,
+  EXTERNAL_PLATFORM_META,
   KIND_LABELS,
   PACE_LABELS,
   TIER_META,
@@ -149,14 +151,16 @@ function InlineUrlLinker({
             if (err) setErr(null);
           }}
           placeholder={
-            compact ? "Paste album URL..." : "Paste OLAK5uy_ / YouTube URL..."
+            compact
+              ? "Paste YT / SoundCloud URL..."
+              : "Paste OLAK5uy_ / YouTube / SoundCloud URL..."
           }
           className="flex-1 min-w-0 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2 py-1 text-[11px] text-slate-100 placeholder-slate-600 focus:outline-none"
         />
         <button
           type="submit"
           disabled={!urlDraft.trim() || saving}
-          title="Attach YouTube URL"
+          title="Attach YouTube or SoundCloud URL"
           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-[10px] font-bold uppercase shrink-0"
         >
           <Check size={11} />
@@ -267,6 +271,11 @@ function ExpandedAlbumDetails({
       album.textures?.length ||
       album.themes?.length,
   );
+  const extraExternalLinks = EXTERNAL_PLATFORM_KEYS.flatMap((key) => {
+    const safe = sanitizeHttpUrl(album.externalLinks?.[key]);
+    if (!safe || safe === safeSourceUrl) return [];
+    return [{ key, url: safe, label: EXTERNAL_PLATFORM_META[key].short }];
+  });
   const hasActionRow =
     (showRowControls &&
       ((showTierControl && onCycleTier) ||
@@ -277,7 +286,8 @@ function ExpandedAlbumDetails({
     Boolean(onChangeSection && availableSections && availableSections.length > 0) ||
     (isPlaylistOrderMode && (onMoveTop || onMoveBottom)) ||
     Boolean(onMarkPlayed) ||
-    Boolean(safeSourceUrl);
+    Boolean(safeSourceUrl) ||
+    extraExternalLinks.length > 0;
 
   return (
     <div className="pt-2 border-t border-slate-800/80 space-y-2 text-xs">
@@ -561,6 +571,18 @@ function ExpandedAlbumDetails({
               Open Link
             </a>
           )}
+          {extraExternalLinks.map((ext) => (
+            <a
+              key={ext.key}
+              href={ext.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-teal-500/60 text-[10px] text-slate-300 hover:text-teal-200"
+            >
+              <ExternalLink size={10} />
+              {ext.label}
+            </a>
+          ))}
           {onMarkPlayed && (
             <button
               type="button"
@@ -754,6 +776,17 @@ export function AlbumCard({
                   {KIND_LABELS[album.kind]}
                 </span>
               )}
+              {playable &&
+                album.soundcloudUrl &&
+                !album.youtubePlaylistId &&
+                !album.youtubeVideoId && (
+                  <span
+                    title="Plays via SoundCloud embed"
+                    className="px-1 py-px rounded bg-orange-950/80 border border-orange-600/60 text-[9px] text-orange-300 font-bold uppercase shrink-0"
+                  >
+                    SC
+                  </span>
+                )}
               {isCurrent && (
                 <span className="px-1.5 py-px rounded bg-teal-600 text-[9px] font-bold uppercase tracking-wider text-white shrink-0">
                   {isPlaying ? "Playing" : "Loaded"}
@@ -917,6 +950,17 @@ export function AlbumCard({
               {KIND_LABELS[album.kind]}
             </span>
           )}
+          {playable &&
+            album.soundcloudUrl &&
+            !album.youtubePlaylistId &&
+            !album.youtubeVideoId && (
+              <span
+                title="Plays via SoundCloud embed"
+                className="px-1.5 py-0.5 rounded bg-orange-950/90 border border-orange-500/60 text-[9px] font-bold text-orange-200 uppercase"
+              >
+                SC
+              </span>
+            )}
           {album.linkStatus === "error" && (
             <span className="px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-500/70 text-[9px] font-bold text-rose-200 uppercase">
               Error

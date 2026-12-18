@@ -17,6 +17,8 @@ import {
   StepForward,
 } from "lucide-react";
 import {
+  EXTERNAL_PLATFORM_KEYS,
+  isSoundCloudSetUrl,
   isValidYouTubePlaylistId,
   isValidYouTubeVideoId,
   sanitizeHttpUrl,
@@ -24,13 +26,18 @@ import {
   type GenrePlaylist,
 } from "../types/schema";
 import {
+  buildSoundCloudEmbedUrl,
+  loadSoundCloudWidgetApi,
+  type SCWidgetInstance,
+} from "../soundcloud/widgetApi";
+import {
   YTPlayerState,
   describeYouTubeError,
   loadYouTubeIframeApi,
   type YTPlayerInstance,
   type YTPlayerOptions,
 } from "../youtube/iframeApi";
-import { formatDuration } from "./shared";
+import { EXTERNAL_PLATFORM_META, formatDuration } from "./shared";
 
 interface PlayerDockProps {
   currentAlbum: AlbumRecord | null;
@@ -147,6 +154,11 @@ export function PlayerDock({
 }: PlayerDockProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
+  const scIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const scWidgetRef = useRef<SCWidgetInstance | null>(null);
+  const scSoundCountRef = useRef<number>(0);
+  const scCurrentIndexRef = useRef<number>(0);
+  const scLastTickRef = useRef<number>(0);
   const readyRef = useRef(false);
   const verifiedRef = useRef<Set<string>>(new Set());
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -154,6 +166,13 @@ export function PlayerDock({
   const [expandedVideo, setExpandedVideo] = useState(false);
 
   const sessionKey = currentAlbum ? `${currentAlbum.id}::${playbackNonce}` : null;
+  const provider: "youtube" | "soundcloud" | null = currentAlbum
+    ? currentAlbum.youtubePlaylistId || currentAlbum.youtubeVideoId
+      ? "youtube"
+      : currentAlbum.soundcloudUrl
+        ? "soundcloud"
+        : null
+    : null;
 
   // Latest state/callback refs for YT.Player event handlers
   const callbacksRef = useRef({
@@ -187,7 +206,7 @@ export function PlayerDock({
 
   // Mount a fresh YouTube IFrame Player per playback session so switching playlists/albums never hits stale YT playlist queues
   useEffect(() => {
-    if (!sessionKey || !isOnline) return;
+    if (!sessionKey || !isOnline || provider !== "youtube") return;
     const hostEl = hostRef.current;
     const initialCb = callbacksRef.current;
     const targetAlbum = initialCb.currentAlbum;
@@ -312,11 +331,209 @@ export function PlayerDock({
       readyRef.current = false;
       hostEl.innerHTML = "";
     };
-  }, [sessionKey, isOnline]);
+  }, [sessionKey, isOnline, provider]);
 
-  // Poll playback time & track index while playing
+  // Mount and bind the official SoundCloud Widget API for SoundCloud track/set sessions
   useEffect(() => {
-    if (!isPlaying || !currentAlbum) return;
+    if (!sessionKey || !isOnline || provider !== "soundcloud") return;
+    const iframeEl = scIframeRef.current;
+    const targetAlbum = callbacksRef.current.currentAlbum;
+    if (!iframeEl || !targetAlbum?.soundcloudUrl) return;
+
+    let disposed = false;
+    let widget: SCWidgetInstance | null = null;
+    let eventsRef:
+      | {
+          READY: string;
+          PLAY: string;
+          PAUSE: string;
+          FINISH: string;
+          PLAY_PROGRESS: string;
+          ERROR: string;
+        }
+      | null = null;
+
+    scSoundCountRef.current = 0;
+    scCurrentIndexRef.current = 0;
+    scLastTickRef.current = Date.now();
+    readyRef.current = false;
+
+    const refreshSounds = (w: SCWidgetInstance) => {
+      try {
+        w.getSounds((sounds) => {
+          if (!disposed && Array.isArray(sounds) && sounds.length > 0) {
+            scSoundCountRef.current = sounds.length;
+          }
+        });
+      } catch {
+        // ignore widget readiness exceptions
+      }
+    };
+
+    loadSoundCloudWidgetApi()
+      .then((SC) => {
+        if (disposed) return;
+        eventsRef = SC.Widget.Events;
+        widget = SC.Widget(iframeEl);
+        scWidgetRef.current = widget;
+
+        widget.bind(eventsRef.READY, () => {
+          if (disposed || !widget) return;
+          readyRef.current = true;
+          refreshSounds(widget);
+          try {
+            widget.play();
+          } catch {
+            // ignore autoplay gesture restrictions
+          }
+        });
+
+        widget.bind(eventsRef.PLAY, () => {
+          if (disposed || !widget) return;
+          const cb = callbacksRef.current;
+          if (endTimerRef.current) {
+            clearTimeout(endTimerRef.current);
+            endTimerRef.current = null;
+          }
+          scLastTickRef.current = Date.now();
+          cb.onPlayStateChange(true);
+          void cb.onPlayerError(null);
+          if (scSoundCountRef.current === 0) {
+            refreshSounds(widget);
+          }
+          try {
+            widget.getCurrentSoundIndex((idx) => {
+              if (!disposed && typeof idx === "number" && idx >= 0) {
+                scCurrentIndexRef.current = idx;
+              }
+            });
+          } catch {
+            // ignore
+          }
+          const activeAlb = cb.currentAlbum;
+          if (activeAlb && !verifiedRef.current.has(activeAlb.id)) {
+            verifiedRef.current.add(activeAlb.id);
+            void cb.onAlbumVerified(activeAlb.id);
+          }
+        });
+
+        widget.bind(eventsRef.PAUSE, () => {
+          if (disposed) return;
+          callbacksRef.current.onPlayStateChange(false);
+        });
+
+        widget.bind(eventsRef.PLAY_PROGRESS, (progress) => {
+          if (disposed || !widget || !progress) return;
+          const now = Date.now();
+          const elapsedMs = now - scLastTickRef.current;
+          if (elapsedMs < 1000) return;
+          scLastTickRef.current = now;
+          const secondsDelta = Math.min(5, Math.max(1, Math.round(elapsedMs / 1000)));
+          const posSeconds = Math.max(0, (progress.currentPosition || 0) / 1000);
+          try {
+            widget.getDuration((durMs) => {
+              if (disposed) return;
+              const durSeconds = durMs > 0 ? durMs / 1000 : 0;
+              void callbacksRef.current.onPlaybackTick({
+                secondsDelta,
+                trackIndex: scCurrentIndexRef.current,
+                trackTimeSeconds: posSeconds,
+                totalTracks: Math.max(1, scSoundCountRef.current),
+                trackDurationSeconds: durSeconds,
+              });
+            });
+          } catch {
+            void callbacksRef.current.onPlaybackTick({
+              secondsDelta,
+              trackIndex: scCurrentIndexRef.current,
+              trackTimeSeconds: posSeconds,
+              totalTracks: Math.max(1, scSoundCountRef.current),
+              trackDurationSeconds: 0,
+            });
+          }
+        });
+
+        widget.bind(eventsRef.FINISH, () => {
+          if (disposed || !widget) return;
+          const activeAlb = callbacksRef.current.currentAlbum;
+          if (!activeAlb) return;
+
+          const scheduleEnd = () => {
+            if (endTimerRef.current) {
+              clearTimeout(endTimerRef.current);
+            }
+            endTimerRef.current = setTimeout(() => {
+              if (disposed) return;
+              void callbacksRef.current.onAlbumEnded();
+            }, 400);
+          };
+
+          if (!isSoundCloudSetUrl(activeAlb.soundcloudUrl)) {
+            scheduleEnd();
+            return;
+          }
+
+          try {
+            widget.getCurrentSoundIndex((idx) => {
+              if (disposed) return;
+              if (typeof idx === "number" && idx >= 0) {
+                scCurrentIndexRef.current = idx;
+              }
+              const count = scSoundCountRef.current;
+              if (count > 0 && idx >= count - 1) {
+                scheduleEnd();
+              }
+            });
+          } catch {
+            scheduleEnd();
+          }
+        });
+
+        widget.bind(eventsRef.ERROR, () => {
+          if (disposed) return;
+          void callbacksRef.current.onPlayerError(
+            "SoundCloud reported a playback or embed error for this release.",
+          );
+        });
+      })
+      .catch((err) => {
+        if (!disposed) {
+          void callbacksRef.current.onPlayerError(
+            err instanceof Error
+              ? err.message
+              : "Failed to initialize SoundCloud player.",
+          );
+        }
+      });
+
+    return () => {
+      disposed = true;
+      if (endTimerRef.current) {
+        clearTimeout(endTimerRef.current);
+        endTimerRef.current = null;
+      }
+      if (widget && eventsRef) {
+        try {
+          widget.unbind(eventsRef.READY);
+          widget.unbind(eventsRef.PLAY);
+          widget.unbind(eventsRef.PAUSE);
+          widget.unbind(eventsRef.PLAY_PROGRESS);
+          widget.unbind(eventsRef.FINISH);
+          widget.unbind(eventsRef.ERROR);
+        } catch {
+          // ignore
+        }
+      }
+      scWidgetRef.current = null;
+      scSoundCountRef.current = 0;
+      scCurrentIndexRef.current = 0;
+      readyRef.current = false;
+    };
+  }, [sessionKey, isOnline, provider]);
+
+  // Poll playback time & track index while playing (YouTube only; SoundCloud pushes PLAY_PROGRESS)
+  useEffect(() => {
+    if (!isPlaying || !currentAlbum || provider !== "youtube") return;
     const timer = setInterval(() => {
       const player = playerRef.current;
       if (!player || !readyRef.current) return;
@@ -340,7 +557,7 @@ export function PlayerDock({
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [isPlaying, currentAlbum]);
+  }, [isPlaying, currentAlbum, provider]);
 
   if (!currentAlbum) {
     if (!hasPlayableInContext) return null;
@@ -384,8 +601,19 @@ export function PlayerDock({
   }
 
   function handleTogglePlay() {
+    if (!readyRef.current) return;
+    if (provider === "soundcloud") {
+      const widget = scWidgetRef.current;
+      if (!widget) return;
+      if (isPlaying) {
+        widget.pause();
+      } else {
+        widget.play();
+      }
+      return;
+    }
     const player = playerRef.current;
-    if (!player || !readyRef.current) return;
+    if (!player) return;
     if (isPlaying) {
       player.pauseVideo();
     } else {
@@ -394,8 +622,19 @@ export function PlayerDock({
   }
 
   function handlePrevTrack() {
+    if (!readyRef.current) return;
+    if (provider === "soundcloud") {
+      const widget = scWidgetRef.current;
+      if (!widget) return;
+      if (isSoundCloudSetUrl(currentAlbum?.soundcloudUrl)) {
+        widget.prev();
+      } else {
+        widget.seekTo(0);
+      }
+      return;
+    }
     const player = playerRef.current;
-    if (!player || !readyRef.current) return;
+    if (!player) return;
     if (currentAlbum?.youtubePlaylistId) {
       player.previousVideo();
     } else {
@@ -404,15 +643,42 @@ export function PlayerDock({
   }
 
   function handleNextTrack() {
+    if (!readyRef.current) return;
+    if (provider === "soundcloud") {
+      const widget = scWidgetRef.current;
+      if (!widget) return;
+      if (isSoundCloudSetUrl(currentAlbum?.soundcloudUrl)) {
+        widget.next();
+      }
+      return;
+    }
     const player = playerRef.current;
-    if (!player || !readyRef.current) return;
+    if (!player) return;
     if (currentAlbum?.youtubePlaylistId) {
       player.nextVideo();
     }
   }
 
+  const canNextTrack =
+    provider === "youtube"
+      ? Boolean(currentAlbum.youtubePlaylistId)
+      : provider === "soundcloud"
+        ? isSoundCloudSetUrl(currentAlbum.soundcloudUrl)
+        : false;
+  const providerLabel = provider === "soundcloud" ? "SoundCloud" : "YouTube";
+  const scEmbedUrl =
+    provider === "soundcloud" && currentAlbum.soundcloudUrl
+      ? buildSoundCloudEmbedUrl(currentAlbum.soundcloudUrl, { autoPlay: true })
+      : "";
+
   const queuePosition = rotationQueue.indexOf(currentAlbum.id);
   const safeSourceUrl = sanitizeHttpUrl(currentAlbum.sourceUrl);
+  const extraExternalLinks = EXTERNAL_PLATFORM_KEYS.flatMap((key) => {
+    const raw = currentAlbum.externalLinks?.[key];
+    const safe = sanitizeHttpUrl(raw);
+    if (!safe || safe === safeSourceUrl) return [];
+    return [{ key, url: safe, label: EXTERNAL_PLATFORM_META[key].short }];
+  });
 
   const controlsBar = (
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -453,7 +719,7 @@ export function PlayerDock({
         <button
           type="button"
           onClick={handleNextTrack}
-          disabled={!currentAlbum.youtubePlaylistId}
+          disabled={!canNextTrack}
           title="Next track"
           className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
         >
@@ -526,7 +792,7 @@ export function PlayerDock({
           <span className="flex items-center gap-1.5 truncate">
             <AlertTriangle size={13} className="shrink-0" />
             {!isOnline
-              ? "Offline — YouTube streaming requires network connection."
+              ? `Offline — ${providerLabel} streaming requires network connection.`
               : playerError}
           </span>
           {safeSourceUrl && (
@@ -536,7 +802,7 @@ export function PlayerDock({
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 underline shrink-0 text-white"
             >
-              Open YouTube <ExternalLink size={11} />
+              Open {providerLabel} <ExternalLink size={11} />
             </a>
           )}
         </div>
@@ -551,7 +817,7 @@ export function PlayerDock({
               : "flex flex-col lg:flex-row lg:items-stretch gap-4 sm:gap-5"
           }
         >
-          {/* Generous 16:9 YouTube Player (tall enough so native volume & settings clear center pause button) */}
+          {/* Generous 16:9 YouTube / SoundCloud Player (tall enough so native volume & settings clear center pause button) */}
           <div
             className={
               expandedVideo
@@ -559,7 +825,18 @@ export function PlayerDock({
                 : "w-full max-w-2xl lg:max-w-none lg:w-[460px] xl:w-[540px] aspect-video shrink-0 bg-black border-2 border-slate-700 rounded overflow-hidden shadow-lg"
             }
           >
-            <div ref={hostRef} className="w-full h-full" />
+            {provider === "soundcloud" && scEmbedUrl ? (
+              <iframe
+                ref={scIframeRef}
+                key={sessionKey ?? "sc-player"}
+                src={scEmbedUrl}
+                allow="autoplay"
+                title="SoundCloud Player"
+                className="w-full h-full border-0"
+              />
+            ) : (
+              <div ref={hostRef} className="w-full h-full" />
+            )}
           </div>
 
           {/* Metadata & Transport Controls */}
@@ -583,16 +860,29 @@ export function PlayerDock({
                   )}
                 </div>
 
-                {safeSourceUrl && (
-                  <a
-                    href={safeSourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-teal-300 shrink-0"
-                  >
-                    Open on YouTube <ExternalLink size={11} />
-                  </a>
-                )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {safeSourceUrl && (
+                    <a
+                      href={safeSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-teal-300 shrink-0"
+                    >
+                      Open on {providerLabel} <ExternalLink size={11} />
+                    </a>
+                  )}
+                  {extraExternalLinks.map((ext) => (
+                    <a
+                      key={ext.key}
+                      href={ext.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 hover:border-teal-500/60 text-[10px] text-slate-300 hover:text-teal-200 shrink-0"
+                    >
+                      {ext.label} <ExternalLink size={9} />
+                    </a>
+                  ))}
+                </div>
               </div>
 
               <div>

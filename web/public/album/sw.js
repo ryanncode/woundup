@@ -1,4 +1,4 @@
-const CACHE_VERSION = "woundup-album-v2";
+const CACHE_VERSION = "woundup-album-v3";
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
 const ARTWORK_CACHE = `${CACHE_VERSION}-artwork`;
@@ -19,6 +19,10 @@ const BYPASS_HOSTS = new Set([
   "youtube-nocookie.com",
   "www.googleapis.com",
   "s.ytimg.com",
+  "w.soundcloud.com",
+  "api-widget.soundcloud.com",
+  "soundcloud.com",
+  "m.soundcloud.com",
 ]);
 
 const ARTWORK_HOSTS = new Set([
@@ -28,6 +32,10 @@ const ARTWORK_HOSTS = new Set([
   "lh3.googleusercontent.com",
   "yt3.googleusercontent.com",
   "yt3.ggpht.com",
+  "i1.sndcdn.com",
+  "i2.sndcdn.com",
+  "i3.sndcdn.com",
+  "i4.sndcdn.com",
 ]);
 
 function isArtworkHost(hostname) {
@@ -67,11 +75,8 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept YouTube embeds, video streams, or Google APIs
-  if (
-    BYPASS_HOSTS.has(url.hostname) ||
-    url.hostname.endsWith(".googlevideo.com")
-  ) {
+  // Never intercept YouTube / SoundCloud embeds, player APIs, or Google APIs
+  if (BYPASS_HOSTS.has(url.hostname) || url.hostname.endsWith(".googlevideo.com")) {
     return;
   }
 
@@ -92,6 +97,11 @@ self.addEventListener("fetch", (event) => {
         }
       }),
     );
+    return;
+  }
+
+  // Bypass SoundCloud audio streams and any remaining non-artwork CDN subdomains
+  if (url.hostname.endsWith(".sndcdn.com")) {
     return;
   }
 

@@ -5,6 +5,7 @@ import { Disc3 } from "lucide-react";
 import {
   sanitizeCoverUrl,
   type AlbumKind,
+  type ExternalPlatformKey,
   type PlaylistArcRole,
   type RotationMode,
   type RotationTier,
@@ -115,6 +116,32 @@ export const ARC_ROLE_LABELS: Record<PlaylistArcRole, string> = {
   peak: "Peak",
   contrast: "Contrast",
   closer: "Closer",
+};
+
+export const EXTERNAL_PLATFORM_META: Record<
+  ExternalPlatformKey,
+  { label: string; short: string; placeholder: string }
+> = {
+  spotify: {
+    label: "Spotify",
+    short: "Spotify",
+    placeholder: "https://open.spotify.com/album/...",
+  },
+  appleMusic: {
+    label: "Apple Music",
+    short: "Apple Music",
+    placeholder: "https://music.apple.com/album/...",
+  },
+  bandcamp: {
+    label: "Bandcamp",
+    short: "Bandcamp",
+    placeholder: "https://artist.bandcamp.com/album/...",
+  },
+  soundcloud: {
+    label: "SoundCloud",
+    short: "SoundCloud",
+    placeholder: "https://soundcloud.com/artist/sets/album",
+  },
 };
 
 export function formatDuration(seconds?: number): string {

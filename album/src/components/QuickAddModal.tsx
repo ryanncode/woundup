@@ -3,21 +3,29 @@
 import { useMemo, useState } from "react";
 import { ExternalLink, Loader2, Sparkles, Trash2, X } from "lucide-react";
 import {
+  EXTERNAL_PLATFORM_KEYS,
+  normalizeExternalLinks,
   normalizeScaleRating,
   normalizeStringList,
   normalizeTags,
   sanitizeCoverUrl,
+  sanitizeHttpUrl,
+  sanitizeSoundCloudUrl,
   type AlbumKind,
   type AlbumRecord,
+  type ExternalPlatformKey,
+  type ExternalPlatformLinks,
   type GenrePlaylist,
   type TempoPace,
   type VocalPresence,
 } from "../types/schema";
+import { parseSoundCloudInput } from "../soundcloud/widgetApi";
 import { fetchYouTubeMetadata } from "../youtube/metadata";
 import {
   buildYouTubeSearchUrls,
   parseYouTubeInput,
 } from "../youtube/urlParser";
+import { EXTERNAL_PLATFORM_META } from "./shared";
 
 interface QuickAddModalProps {
   open: boolean;
@@ -35,6 +43,8 @@ interface QuickAddModalProps {
       kind?: AlbumKind;
       youtubePlaylistId?: string;
       youtubeVideoId?: string;
+      soundcloudUrl?: string;
+      externalLinks?: ExternalPlatformLinks;
       sourceUrl?: string;
       coverUrl?: string;
       tags: string[];
@@ -77,7 +87,17 @@ export function QuickAddModal({
     return defaultPlaylistId ? [defaultPlaylistId] : [];
   }, [editingAlbum, playlists, defaultPlaylistId]);
 
-  const [urlInput, setUrlInput] = useState(editingAlbum?.sourceUrl ?? "");
+  const [urlInput, setUrlInput] = useState(
+    editingAlbum?.sourceUrl ?? editingAlbum?.soundcloudUrl ?? "",
+  );
+  const [extLinks, setExtLinks] = useState<Record<ExternalPlatformKey, string>>(
+    () => ({
+      spotify: editingAlbum?.externalLinks?.spotify ?? "",
+      appleMusic: editingAlbum?.externalLinks?.appleMusic ?? "",
+      bandcamp: editingAlbum?.externalLinks?.bandcamp ?? "",
+      soundcloud: editingAlbum?.externalLinks?.soundcloud ?? "",
+    }),
+  );
   const [title, setTitle] = useState(editingAlbum?.title ?? "");
   const [artist, setArtist] = useState(editingAlbum?.artist ?? "");
   const [year, setYear] = useState(
@@ -127,6 +147,7 @@ export function QuickAddModal({
   if (!open) return null;
 
   const parsedUrl = parseYouTubeInput(urlInput);
+  const parsedSc = !parsedUrl ? parseSoundCloudInput(urlInput) : null;
   const searchLinks = buildYouTubeSearchUrls(
     artist.trim(),
     title.trim() || "album",
@@ -183,21 +204,40 @@ export function QuickAddModal({
 
     const ytPlaylistId = parsedUrl?.youtubePlaylistId;
     const ytVideoId = parsedUrl?.youtubeVideoId;
-    const sourceUrl = parsedUrl?.sourceUrl;
+    const scUrl = parsedSc?.soundcloudUrl;
+    const sourceUrl = parsedUrl?.sourceUrl ?? parsedSc?.sourceUrl;
 
-    if (urlInput.trim() && !parsedUrl) {
+    if (urlInput.trim() && !parsedUrl && !parsedSc) {
       setErrorMessage(
-        "That YouTube URL or ID was not recognized. Clear it to save as unlinked, or paste a valid OLAK5uy_ / YouTube URL.",
+        "That YouTube or SoundCloud URL/ID was not recognized. Clear it to save as unlinked, or paste a valid OLAK5uy_, YouTube, or SoundCloud track/set URL.",
       );
       return;
     }
+
+    const cleanedExtDraft: ExternalPlatformLinks = {};
+    for (const key of EXTERNAL_PLATFORM_KEYS) {
+      const raw = extLinks[key].trim();
+      if (!raw) continue;
+      const safe =
+        key === "soundcloud"
+          ? (sanitizeSoundCloudUrl(raw) ?? sanitizeHttpUrl(raw))
+          : sanitizeHttpUrl(raw);
+      if (!safe) {
+        setErrorMessage(
+          `${EXTERNAL_PLATFORM_META[key].label} link must be a valid http(s) URL.`,
+        );
+        return;
+      }
+      cleanedExtDraft[key] = safe;
+    }
+    const normalizedExternalLinks = normalizeExternalLinks(cleanedExtDraft);
 
     const parsedYear = year.trim() ? Number(year.trim()) : undefined;
     const rawCover = coverUrl.trim();
     const safeCover = rawCover ? sanitizeCoverUrl(rawCover) : undefined;
     if (rawCover && !safeCover) {
       setErrorMessage(
-        "Cover Art URL must be an HTTPS URL on a YouTube artwork host (e.g. i.ytimg.com or lh3.googleusercontent.com).",
+        "Cover Art URL must be an HTTPS URL on a YouTube or SoundCloud artwork host (e.g. i.ytimg.com, lh3.googleusercontent.com, or i1.sndcdn.com).",
       );
       return;
     }
@@ -212,6 +252,8 @@ export function QuickAddModal({
         kind,
         youtubePlaylistId: ytPlaylistId,
         youtubeVideoId: ytVideoId,
+        soundcloudUrl: scUrl,
+        externalLinks: normalizedExternalLinks,
         sourceUrl,
         coverUrl: safeCover,
         tags: normalizeTags(tagsInput.split(/[,\n]+/)),
@@ -238,7 +280,7 @@ export function QuickAddModal({
       <div className="w-full max-w-xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
-            {editingAlbum ? "Edit Album" : "Add Album / YouTube Link"}
+            {editingAlbum ? "Edit Album" : "Add Album / Stream Link"}
           </h2>
           <button
             type="button"
@@ -283,11 +325,11 @@ export function QuickAddModal({
             </div>
           </div>
 
-          {/* Search Links + YouTube URL Input */}
+          {/* Search Links + YouTube / SoundCloud URL Input */}
           <div className="p-3 rounded bg-slate-950/70 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                YouTube / YT Music Album URL (optional)
+                YouTube / YT Music / SoundCloud URL (optional)
               </label>
               <div className="flex items-center gap-1.5 text-[10px]">
                 <a
@@ -314,14 +356,14 @@ export function QuickAddModal({
                 type="text"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Paste https://music.youtube.com/playlist?list=OLAK5uy_... or leave blank for later"
+                placeholder="Paste YouTube/YT Music URL, OLAK5uy_ ID, or SoundCloud track/set URL"
                 className="flex-1 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 placeholder-slate-600 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleFetchMetadata}
                 disabled={fetching || !parsedUrl}
-                title="Try keyless oEmbed lookup"
+                title="Try keyless YouTube oEmbed lookup"
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 border border-slate-700 font-bold uppercase shrink-0"
               >
                 {fetching ? (
@@ -332,20 +374,56 @@ export function QuickAddModal({
                 Lookup
               </button>
             </div>
-            {parsedUrl && (
+            {(parsedUrl || parsedSc) && (
               <div className="flex flex-wrap items-center gap-2 text-[10px] text-teal-400">
-                {parsedUrl.youtubePlaylistId && (
+                {parsedUrl?.youtubePlaylistId && (
                   <span className="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-700/50">
                     Playlist: {parsedUrl.youtubePlaylistId}
                   </span>
                 )}
-                {parsedUrl.youtubeVideoId && (
+                {parsedUrl?.youtubeVideoId && (
                   <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300">
                     Video: {parsedUrl.youtubeVideoId}
                   </span>
                 )}
+                {parsedSc && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/60 text-emerald-300">
+                    {parsedSc.isSet ? "SoundCloud Set" : "SoundCloud Track"}
+                  </span>
+                )}
               </div>
             )}
+          </div>
+
+          {/* Alternate Mobile App Links */}
+          <div className="p-3 rounded bg-slate-950/50 border border-slate-800 space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              Alternate App Links (optional)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {EXTERNAL_PLATFORM_KEYS.map((key) => {
+                const meta = EXTERNAL_PLATFORM_META[key];
+                return (
+                  <div key={key}>
+                    <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                      {meta.label}
+                    </label>
+                    <input
+                      type="url"
+                      value={extLinks[key]}
+                      onChange={(e) =>
+                        setExtLinks((prev) => ({
+                          ...prev,
+                          [key]: e.target.value,
+                        }))
+                      }
+                      placeholder={meta.placeholder}
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 placeholder-slate-600 focus:outline-none"
+                    />
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {statusMessage && (
