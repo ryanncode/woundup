@@ -34,11 +34,13 @@ import {
   reorderPlaylistAlbums,
 } from "../rotation/scheduler";
 import {
+  applySinglePlaylistDocument,
   buildLibraryDocument,
   mergeLibraries,
   parseLibraryText,
   serializeLibrary,
   type MergeSummary,
+  type SinglePlaylistImportMode,
 } from "../sync/codec";
 import {
   checkDiskFileModified,
@@ -405,6 +407,11 @@ interface AlbumStoreState {
     mode: "merge" | "replace",
     includeIncomingHistory?: boolean,
   ) => Promise<MergeSummary>;
+  importSinglePlaylistDocument: (
+    targetPlaylistId: string,
+    doc: LibraryDocument,
+    mode?: SinglePlaylistImportMode,
+  ) => Promise<{ updatedPlaylist: GenrePlaylist; summary: MergeSummary }>;
   linkExistingDiskFile: () => Promise<MergeSummary | null>;
   linkNewDiskFile: () => Promise<void>;
   reconnectDiskFile: () => Promise<void>;
@@ -2047,6 +2054,50 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
     scheduleAutoDiskSync(get, "library");
     return merged.summary;
+  },
+
+  importSinglePlaylistDocument: async (
+    targetPlaylistId,
+    doc,
+    mode = "replace-playlist",
+  ) => {
+    const state = get();
+    const applied = applySinglePlaylistDocument(
+      {
+        albums: state.albums,
+        playlists: state.playlists,
+      },
+      doc,
+      targetPlaylistId,
+      mode,
+    );
+
+    const nextRotationQueue =
+      state.rotationPlaylistId === targetPlaylistId &&
+      applied.updatedPlaylist.rotationMode === "sequential"
+        ? applied.updatedPlaylist.albumIds.filter((id) => {
+            const alb = applied.albums.find((a) => a.id === id);
+            return alb ? isAlbumPlayable(alb) : false;
+          })
+        : state.rotationQueue;
+
+    set({
+      albums: applied.albums,
+      playlists: applied.playlists,
+      rotationQueue: nextRotationQueue,
+      syncNotice: `Updated "${applied.updatedPlaylist.name}" from ${mode === "replace-playlist" ? "YAML/JSON replace" : "YAML/JSON merge"} (${applied.summary.albumsAdded} added, ${applied.summary.albumsUpdated} updated).`,
+    });
+
+    for (const album of applied.touchedAlbums) {
+      await putAlbum(album);
+    }
+    await putPlaylist(applied.updatedPlaylist);
+    scheduleAutoDiskSync(get, "library");
+
+    return {
+      updatedPlaylist: applied.updatedPlaylist,
+      summary: applied.summary,
+    };
   },
 
   linkExistingDiskFile: async () => {

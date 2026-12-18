@@ -1,16 +1,38 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Download,
+  FileCode2,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import {
   BACK_CATALOGUE_LABEL,
   getOrderedPlaylistSections,
   getPlaylistDeletionImpact,
+  reorderPlaylistBySectionOrder,
 } from "../rotation/filter";
+import {
+  buildSinglePlaylistDocument,
+  parseSinglePlaylistText,
+  serializeLibrary,
+  type LibraryFormat,
+  type MergeSummary,
+  type SinglePlaylistImportMode,
+} from "../sync/codec";
 import {
   normalizeTags,
   type AlbumRecord,
   type GenrePlaylist,
+  type LibraryDocument,
   type RotationMode,
   type SeasonSlot,
   type TimeSlot,
@@ -44,6 +66,19 @@ interface PlaylistModalProps {
     playlistId: string,
     options?: { removeOrphanedAlbums?: boolean },
   ) => Promise<void>;
+  onImportPlaylistDocument?: (
+    targetPlaylistId: string,
+    doc: LibraryDocument,
+    mode: SinglePlaylistImportMode,
+  ) => Promise<{ updatedPlaylist: GenrePlaylist; summary: MergeSummary }>;
+}
+
+function slugifyFilePart(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "playlist";
 }
 
 export function PlaylistModal({
@@ -55,6 +90,7 @@ export function PlaylistModal({
   onClose,
   onSave,
   onDelete,
+  onImportPlaylistDocument,
 }: PlaylistModalProps) {
   const [name, setName] = useState(editingPlaylist?.name ?? "");
   const [description, setDescription] = useState(
@@ -95,6 +131,18 @@ export function PlaylistModal({
     Boolean(initialConfirmDelete),
   );
   const [removeOrphanedAlbums, setRemoveOrphanedAlbums] = useState(false);
+  const [activeTab, setActiveTab] = useState<"details" | "data">("details");
+  const [dataFormat, setDataFormat] = useState<LibraryFormat>("yaml");
+  const [dataText, setDataText] = useState("");
+  const [dataDirty, setDataDirty] = useState(false);
+  const [importMode, setImportMode] =
+    useState<SinglePlaylistImportMode>("replace-playlist");
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [dataWarnings, setDataWarnings] = useState<string[]>([]);
+  const [copiedData, setCopiedData] = useState(false);
+  const [applyingImport, setApplyingImport] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const deletionImpact = useMemo(() => {
     if (!editingPlaylist) {
@@ -114,6 +162,191 @@ export function PlaylistModal({
   }, [editingPlaylist, initialSections, sectionDrafts]);
 
   if (!open) return null;
+
+  function buildDraftPlaylistSnapshot(): GenrePlaylist | null {
+    if (!editingPlaylist) return null;
+    const sectionOrder: string[] = [];
+    const seenNames = new Set<string>();
+    const sectionRenames: Record<string, string> = {};
+    const survivingOriginals = new Set<string>();
+
+    for (const draft of sectionDrafts) {
+      const cleaned = draft.name.trim();
+      if (!cleaned) continue;
+      if (!seenNames.has(cleaned)) {
+        seenNames.add(cleaned);
+        sectionOrder.push(cleaned);
+      }
+      if (draft.originalName) {
+        survivingOriginals.add(draft.originalName);
+        if (cleaned !== draft.originalName) {
+          sectionRenames[draft.originalName] = cleaned;
+        }
+      }
+    }
+
+    const removedSet = new Set(
+      initialSections.filter((orig) => !survivingOriginals.has(orig)),
+    );
+    let nextAlbumSections = editingPlaylist.albumSections;
+    if (
+      editingPlaylist.albumSections &&
+      (Object.keys(sectionRenames).length > 0 || removedSet.size > 0)
+    ) {
+      const rewritten: Record<string, string[]> = {};
+      for (const [albumId, secs] of Object.entries(
+        editingPlaylist.albumSections,
+      )) {
+        const mapped = Array.from(
+          new Set(
+            secs
+              .filter((s) => !removedSet.has(s))
+              .map((s) => (sectionRenames[s] ?? s).trim())
+              .filter(Boolean),
+          ),
+        );
+        if (mapped.length > 0) rewritten[albumId] = mapped;
+      }
+      nextAlbumSections =
+        Object.keys(rewritten).length > 0 ? rewritten : undefined;
+    }
+
+    const baseDraft: GenrePlaylist = {
+      ...editingPlaylist,
+      name: name.trim() || editingPlaylist.name,
+      description: description.trim(),
+      tags: normalizeTags(tagsInput.split(/[,\n]+/)),
+      rotationMode,
+      sectionOrder: sectionOrder.length > 0 ? sectionOrder : undefined,
+      albumSections: nextAlbumSections,
+      timeSlot: timeSlot || undefined,
+      season: season || undefined,
+    };
+
+    return {
+      ...baseDraft,
+      albumIds: reorderPlaylistBySectionOrder(
+        editingPlaylist.albumIds,
+        baseDraft,
+        sectionOrder,
+      ),
+    };
+  }
+
+  function exportCurrentDraft(format: LibraryFormat): string {
+    const draft = buildDraftPlaylistSnapshot();
+    if (!draft) return "";
+    return serializeLibrary(buildSinglePlaylistDocument(draft, albums), format);
+  }
+
+  function handleOpenDataTab() {
+    setActiveTab("data");
+    setDataError(null);
+    setDataWarnings([]);
+    if (!dataDirty) {
+      setDataText(exportCurrentDraft(dataFormat));
+    }
+  }
+
+  function handleFormatChange(nextFormat: LibraryFormat) {
+    setDataFormat(nextFormat);
+    setDataError(null);
+    setDataWarnings([]);
+    if (!dataDirty) {
+      setDataText(exportCurrentDraft(nextFormat));
+      return;
+    }
+    try {
+      const parsed = parseSinglePlaylistText(dataText, "auto");
+      setDataText(serializeLibrary(parsed.document, nextFormat));
+      setDataWarnings(parsed.warnings);
+    } catch {
+      // Keep user's pasted text intact if it is mid-edit or temporarily invalid
+    }
+  }
+
+  function handleResetDataText() {
+    setDataText(exportCurrentDraft(dataFormat));
+    setDataDirty(false);
+    setDataError(null);
+    setDataWarnings([]);
+  }
+
+  async function handleCopyData() {
+    const text = dataText || exportCurrentDraft(dataFormat);
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+    setCopiedData(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedData(false);
+      copyTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleDownloadData() {
+    const text = dataText || exportCurrentDraft(dataFormat);
+    if (!text || !editingPlaylist) return;
+    const ext = dataFormat === "json" ? "json" : "yaml";
+    const mime = dataFormat === "json" ? "application/json" : "text/yaml";
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slugifyFilePart(name || editingPlaylist.name)}.playlist.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleLoadFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    const isJson = file.name.toLowerCase().endsWith(".json");
+    if (isJson) setDataFormat("json");
+    else if (/\.ya?ml$/i.test(file.name)) setDataFormat("yaml");
+    setDataText(text);
+    setDataDirty(true);
+    setDataError(null);
+    setDataWarnings([]);
+    try {
+      const parsed = parseSinglePlaylistText(text, "auto");
+      setDataFormat(parsed.detectedFormat);
+      setDataWarnings(parsed.warnings);
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleApplyImport() {
+    if (!editingPlaylist || !onImportPlaylistDocument) return;
+    setDataError(null);
+    setDataWarnings([]);
+    let parsed;
+    try {
+      parsed = parseSinglePlaylistText(dataText, "auto");
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    setApplyingImport(true);
+    try {
+      await onImportPlaylistDocument(
+        editingPlaylist.id,
+        parsed.document,
+        importMode,
+      );
+      onClose();
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplyingImport(false);
+    }
+  }
 
   function handleAddSection() {
     const trimmed = newSectionInput.trim();
@@ -193,10 +426,39 @@ export function PlaylistModal({
   return (
     <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono">
       <div className="w-full max-w-5xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between shrink-0">
-          <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
-            {editingPlaylist ? "Edit Playlist" : "New Playlist"}
-          </h2>
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 flex-wrap">
+            <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
+              {editingPlaylist ? "Edit Playlist" : "New Playlist"}
+            </h2>
+            {editingPlaylist && onImportPlaylistDocument && (
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded bg-slate-950 border border-slate-800 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("details")}
+                  className={`px-2.5 py-1 rounded font-bold uppercase transition-colors ${
+                    activeTab === "details"
+                      ? "bg-slate-800 text-teal-300"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Details
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenDataTab}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-bold uppercase transition-colors ${
+                    activeTab === "data"
+                      ? "bg-slate-800 text-teal-300"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <FileCode2 size={12} />
+                  YAML / JSON
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -206,6 +468,180 @@ export function PlaylistModal({
           </button>
         </div>
 
+        {activeTab === "data" && editingPlaylist && onImportPlaylistDocument ? (
+          <div className="flex flex-col flex-1 min-h-0 text-xs">
+            <div className="p-5 overflow-y-auto space-y-3 flex-1 min-h-0 flex flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded bg-slate-950 border border-slate-800">
+                    {(["yaml", "json"] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => handleFormatChange(fmt)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-bold uppercase ${
+                          dataFormat === fmt
+                            ? "bg-teal-950 text-teal-200 border border-teal-500/60"
+                            : "text-slate-400 hover:text-white border border-transparent"
+                        }`}
+                      >
+                        {fmt}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyData()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-bold uppercase"
+                  >
+                    {copiedData ? (
+                      <Check size={12} className="text-teal-400" />
+                    ) : (
+                      <Copy size={12} />
+                    )}
+                    {copiedData
+                      ? "Copied"
+                      : `Copy ${dataFormat.toUpperCase()}`}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadData}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-bold uppercase"
+                  >
+                    <Download size={12} />
+                    Export
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-bold uppercase"
+                  >
+                    <Upload size={12} />
+                    Load File
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".yaml,.yml,.json,application/json,text/yaml,text/plain"
+                    className="hidden"
+                    onChange={(e) => void handleLoadFile(e)}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={handleResetDataText}
+                    title="Reset editor back to current playlist export"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white text-[11px]"
+                  >
+                    <RotateCcw size={12} />
+                    Reset
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-500 uppercase text-[10px] font-bold">
+                    On Import:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode("replace-playlist")}
+                    className={`px-2 py-1 rounded border text-[10px] font-bold uppercase ${
+                      importMode === "replace-playlist"
+                        ? "bg-teal-950 border-teal-500 text-teal-200"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Replace Playlist
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode("merge-playlist")}
+                    className={`px-2 py-1 rounded border text-[10px] font-bold uppercase ${
+                      importMode === "merge-playlist"
+                        ? "bg-teal-950 border-teal-500 text-teal-200"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Merge
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-400">
+                Contains only <strong>{name || editingPlaylist.name}</strong>{" "}
+                and its {editingPlaylist.albumIds.length} album
+                {editingPlaylist.albumIds.length === 1 ? "" : "s"}. Copy to your
+                AI chat, then paste the updated {dataFormat.toUpperCase()} back
+                here (markdown code fences are stripped automatically). Other
+                playlists are never modified.
+              </p>
+
+              <textarea
+                value={dataText}
+                onChange={(e) => {
+                  setDataText(e.target.value);
+                  setDataDirty(true);
+                  if (dataError) setDataError(null);
+                  if (dataWarnings.length > 0) setDataWarnings([]);
+                }}
+                spellCheck={false}
+                aria-label="Single playlist YAML or JSON"
+                className="w-full flex-1 min-h-[300px] bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2.5 text-[11px] leading-relaxed text-slate-100 font-mono focus:outline-none resize-y"
+              />
+
+              {dataError && (
+                <div className="px-3 py-2 rounded bg-rose-950/40 border border-rose-700/60 text-[11px] text-rose-200">
+                  {dataError}
+                </div>
+              )}
+
+              {dataWarnings.length > 0 && (
+                <div className="px-3 py-2 rounded bg-amber-950/35 border border-amber-700/50 text-[11px] text-amber-200 space-y-0.5">
+                  {dataWarnings.slice(0, 4).map((w, i) => (
+                    <div key={i}>• {w}</div>
+                  ))}
+                  {dataWarnings.length > 4 && (
+                    <div>• +{dataWarnings.length - 4} more warning(s)</div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-900 shrink-0 rounded-b flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveTab("details")}
+                className="text-[11px] text-slate-400 hover:text-white underline underline-offset-2"
+              >
+                Back to Details
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!dataText.trim() || applyingImport}
+                  onClick={() => void handleApplyImport()}
+                  className="px-5 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                >
+                  {applyingImport
+                    ? "Applying..."
+                    : importMode === "replace-playlist"
+                      ? "Apply & Replace Playlist"
+                      : "Apply & Merge Playlist"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
         <form
           onSubmit={handleSubmit}
           className="flex flex-col flex-1 min-h-0 text-xs"
@@ -571,6 +1007,7 @@ export function PlaylistModal({
             )}
           </div>
         </form>
+        )}
       </div>
     </div>
   );

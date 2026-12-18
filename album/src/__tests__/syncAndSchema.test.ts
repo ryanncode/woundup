@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  applySinglePlaylistDocument,
   buildLibraryDocument,
+  buildSinglePlaylistDocument,
   mergeLibraries,
   parseLibraryText,
+  parseSinglePlaylistText,
   serializeLibrary,
 } from "../sync/codec";
 import { buildAiPromptContext } from "../sync/promptContext";
@@ -177,5 +180,176 @@ playlists:
     expect(md).toContain("dub-techno");
     expect(md).toContain("Sub Zero");
     expect(md).toContain("OLAK5uy_");
+  });
+
+  it("exports and imports a single playlist in YAML/JSON without touching other playlists", () => {
+    const alb1 = {
+      id: "yt:OLAK5uy_target1",
+      title: "First",
+      artist: "Artist One",
+      youtubePlaylistId: "OLAK5uy_target1",
+      tags: ["ambient"],
+      linkStatus: "ok" as const,
+      addedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const alb2 = {
+      id: "yt:OLAK5uy_target2",
+      title: "Second",
+      artist: "Artist Two",
+      youtubePlaylistId: "OLAK5uy_target2",
+      tags: ["piano"],
+      linkStatus: "ok" as const,
+      addedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const otherAlb = {
+      id: "yt:OLAK5uy_other1",
+      title: "Keep Me",
+      artist: "Other Artist",
+      youtubePlaylistId: "OLAK5uy_other1",
+      tags: ["jazz"],
+      linkStatus: "ok" as const,
+      addedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const targetPl = {
+      id: "pl_target",
+      name: "Winter Midday",
+      description: "Cold clarity",
+      tags: ["winter"],
+      rotationMode: "sequential" as const,
+      albumIds: [alb1.id, alb2.id],
+      sectionOrder: ["Opening", "Peak"],
+      albumSections: {
+        [alb1.id]: ["Opening"],
+        [alb2.id]: ["Peak"],
+      },
+      cursorAlbumId: alb1.id,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const otherPl = {
+      id: "pl_other",
+      name: "Late Night Jazz",
+      description: "Do not touch",
+      tags: ["jazz"],
+      rotationMode: "shuffle" as const,
+      albumIds: [otherAlb.id],
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    const exportedDoc = buildSinglePlaylistDocument(targetPl, [
+      otherAlb,
+      alb1,
+      alb2,
+    ]);
+    expect(exportedDoc.playlists).toHaveLength(1);
+    expect(exportedDoc.albums.map((a) => a.id)).toEqual([alb1.id, alb2.id]);
+
+    const yamlText = serializeLibrary(exportedDoc, "yaml");
+    expect(yamlText).toContain("Winter Midday");
+    expect(yamlText).not.toContain("Late Night Jazz");
+
+    // Reject 0 or >1 playlists
+    expect(() =>
+      parseSinglePlaylistText("version: 1\nalbums: []\nplaylists: []"),
+    ).toThrow(/No playlist found/i);
+    expect(() =>
+      parseSinglePlaylistText(
+        serializeLibrary(
+          buildLibraryDocument({
+            albums: [alb1, otherAlb],
+            playlists: [targetPl, otherPl],
+          }),
+          "json",
+        ),
+      ),
+    ).toThrow(/Expected a single playlist/i);
+
+    // Replace mode adopts AI reorder, section moves, metadata updates, and removals while keeping other playlists intact
+    const aiReply = [
+      "```yaml",
+      "version: 1",
+      "albums:",
+      `  - id: "${alb2.id}"`,
+      '    title: "Second"',
+      '    artist: "Artist Two"',
+      '    youtubePlaylistId: "OLAK5uy_target2"',
+      '    tags: ["solo-piano"]',
+      "    energy: 4",
+      '    moods: ["stark"]',
+      `  - id: "yt:OLAK5uy_target3"`,
+      '    title: "Third"',
+      '    artist: "Artist Three"',
+      '    youtubePlaylistId: "OLAK5uy_target3"',
+      '    tags: ["drone"]',
+      "playlists:",
+      '  - id: "pl_target_renamed"',
+      '    name: "Winter Midday (AI Revised)"',
+      '    description: "Tightened progression"',
+      '    tags: ["winter", "minimal"]',
+      '    rotationMode: "energy-arc"',
+      '    sectionOrder: ["Main Arc"]',
+      "    albumIds:",
+      `      - "${alb2.id}"`,
+      '      - "yt:OLAK5uy_target3"',
+      "    albumSections:",
+      `      "${alb2.id}": ["Main Arc"]`,
+      '      "yt:OLAK5uy_target3": ["Main Arc"]',
+      "```",
+    ].join("\n");
+
+    const parsedAi = parseSinglePlaylistText(aiReply);
+    expect(parsedAi.detectedFormat).toBe("yaml");
+
+    const replaced = applySinglePlaylistDocument(
+      {
+        albums: [alb1, alb2, otherAlb],
+        playlists: [targetPl, otherPl],
+      },
+      parsedAi.document,
+      targetPl.id,
+      "replace-playlist",
+    );
+
+    expect(replaced.summary.albumsAdded).toBe(1);
+    expect(replaced.summary.albumsUpdated).toBe(1);
+    expect(replaced.playlists).toHaveLength(2);
+    expect(replaced.playlists[1]).toEqual(otherPl);
+    expect(replaced.updatedPlaylist.id).toBe(targetPl.id);
+    expect(replaced.updatedPlaylist.name).toBe("Winter Midday (AI Revised)");
+    expect(replaced.updatedPlaylist.rotationMode).toBe("energy-arc");
+    expect(replaced.updatedPlaylist.sectionOrder).toEqual(["Main Arc"]);
+    expect(replaced.updatedPlaylist.albumIds).toEqual([
+      alb2.id,
+      "yt:OLAK5uy_target3",
+    ]);
+    expect(replaced.updatedPlaylist.cursorAlbumId).toBeUndefined();
+    const updatedAlb2 = replaced.albums.find((a) => a.id === alb2.id)!;
+    expect(updatedAlb2.tags).toEqual(["solo-piano"]);
+    expect(updatedAlb2.energy).toBe(4);
+    expect(updatedAlb2.moods).toEqual(["stark"]);
+    expect(updatedAlb2.linkStatus).toBe("ok");
+
+    // Merge mode keeps existing albumIds & sections while appending incoming ones
+    const merged = applySinglePlaylistDocument(
+      {
+        albums: [alb1, alb2, otherAlb],
+        playlists: [targetPl, otherPl],
+      },
+      parsedAi.document,
+      targetPl.id,
+      "merge-playlist",
+    );
+    expect(merged.updatedPlaylist.albumIds).toEqual([
+      alb1.id,
+      alb2.id,
+      "yt:OLAK5uy_target3",
+    ]);
+    expect(merged.updatedPlaylist.sectionOrder).toEqual([
+      "Opening",
+      "Peak",
+      "Main Arc",
+    ]);
+    expect(merged.playlists[1]).toEqual(otherPl);
   });
 });

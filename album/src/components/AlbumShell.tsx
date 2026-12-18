@@ -574,6 +574,7 @@ export function AlbumShell({
             }
           }}
           onDelete={store.deletePlaylist}
+          onImportPlaylistDocument={store.importSinglePlaylistDocument}
         />
       )}
 
