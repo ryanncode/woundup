@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   GripVertical,
+  HelpCircle,
   History,
   Layers,
   PanelLeftClose,
@@ -33,6 +34,7 @@ import {
 } from "../rotation/filter";
 import { getCurrentContextSlots } from "../rotation/scheduler";
 import type { ActiveView } from "../store/useAlbumStore";
+import { PlaylistHelpModal } from "./PlaylistHelpModal";
 import {
   isAlbumPlayable,
   type AlbumRecord,
@@ -122,6 +124,7 @@ export function PlaylistSidebar({
     EMPTY_PLAYLIST_FILTER,
   );
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [playlistDrag, setPlaylistDrag] = useState<{
@@ -481,19 +484,19 @@ export function PlaylistSidebar({
                 </span>
               </div>
 
-              {playlists.length > 0 && (
-                <div className="flex items-center gap-1 shrink-0">
-                  {activeFilterCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={resetPlaylistFilters}
-                      title="Show full playlist list"
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[10px] font-bold uppercase text-teal-200 transition-colors"
-                    >
-                      <RotateCcw size={10} />
-                      All ({playlists.length})
-                    </button>
-                  )}
+              <div className="flex items-center gap-1 shrink-0">
+                {playlists.length > 0 && activeFilterCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={resetPlaylistFilters}
+                    title="Show full playlist list"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[10px] font-bold uppercase text-teal-200 transition-colors"
+                  >
+                    <RotateCcw size={10} />
+                    All ({playlists.length})
+                  </button>
+                )}
+                {playlists.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setFiltersOpen((v) => !v)}
@@ -506,8 +509,17 @@ export function PlaylistSidebar({
                     <SlidersHorizontal size={10} />
                     Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
                   </button>
-                </div>
-              )}
+                )}
+                <button
+                  type="button"
+                  onClick={() => setHelpOpen(true)}
+                  title="Guide to playlist size, subsections, and rotation settings"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold uppercase bg-slate-950 border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/60 transition-colors"
+                >
+                  <HelpCircle size={10} />
+                  Help
+                </button>
+              </div>
             </div>
 
             {playlists.length > 0 && (
@@ -968,6 +980,7 @@ export function PlaylistSidebar({
           </div>
         </div>
       </aside>
+      <PlaylistHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </>
   );
 }
