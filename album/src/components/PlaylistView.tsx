@@ -52,8 +52,13 @@ import {
   type DragSectionGroup,
   type RowBox,
 } from "../rotation/dragReorder";
+import {
+  formatSessionDurationLabel,
+  pickRandomAlbumId,
+} from "../rotation/scheduler";
 import type { ActiveView, TagFilterState } from "../store/useAlbumStore";
 import {
+  SESSION_DURATION_OPTIONS,
   isAlbumPlayable,
   sanitizeHttpUrl,
   type AlbumKind,
@@ -97,11 +102,13 @@ interface PlaylistViewProps {
   playlists: GenrePlaylist[];
   statsMap: Map<string, AlbumPlaybackStats>;
   dustyThresholdDays: number;
+  sessionDurationMinutes: number | null;
   viewMode: ViewMode;
   tagFilter: TagFilterState;
   currentAlbumId: string | null;
   isPlaying: boolean;
   onChangeViewMode: (mode: ViewMode) => void;
+  onChangeSessionDuration: (minutes: number | null) => void;
   onUpdatePlaylistMode: (playlistId: string, mode: RotationMode) => void;
   onEditPlaylist: (playlist: GenrePlaylist) => void;
   onDeletePlaylist?: (playlist: GenrePlaylist) => void;
@@ -110,8 +117,13 @@ interface PlaylistViewProps {
     playlistId: string,
     startAlbumId?: string,
     subsetAlbumIds?: string[],
+    poolLabel?: string,
   ) => void;
-  onStartCustomRotation: (albumIds: string[], mode?: RotationMode) => void;
+  onStartCustomRotation: (
+    albumIds: string[],
+    mode?: RotationMode,
+    poolLabel?: string,
+  ) => void;
   onPlayAlbum: (
     albumId: string,
     playlistId?: string | null,
@@ -193,11 +205,13 @@ export function PlaylistView({
   playlists,
   statsMap,
   dustyThresholdDays,
+  sessionDurationMinutes,
   viewMode,
   tagFilter,
   currentAlbumId,
   isPlaying,
   onChangeViewMode,
+  onChangeSessionDuration,
   onUpdatePlaylistMode,
   onEditPlaylist,
   onDeletePlaylist,
@@ -1071,9 +1085,9 @@ export function PlaylistView({
       {/* Header Card */}
       {activeView === "playlist" && playlist ? (
         <div className="bg-slate-900/95 border border-slate-800 rounded p-5 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-            <div className="space-y-2 min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
+          <div className="space-y-2.5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
                 <h1 className="text-2xl font-black text-slate-100 uppercase tracking-tight">
                   {playlist.name}
                 </h1>
@@ -1107,87 +1121,133 @@ export function PlaylistView({
                 )}
               </div>
 
-              {playlist.description ? (
-                <div className="max-w-3xl">
-                  <div
-                    className={
-                      descExpanded
-                        ? ""
-                        : "max-h-28 overflow-hidden relative after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-6 after:bg-gradient-to-t after:from-slate-900/95 after:to-transparent"
-                    }
-                  >
-                    <MarkdownProse content={playlist.description} />
-                  </div>
-                  {(playlist.description.length > 220 ||
-                    playlist.description.split("\n").length > 4) && (
-                    <button
-                      type="button"
-                      onClick={() => setDescExpanded((v) => !v)}
-                      className="mt-1.5 text-xs font-mono text-teal-400 hover:underline"
-                    >
-                      {descExpanded ? "Show less" : "Read full vibe notes"}
-                    </button>
-                  )}
-                </div>
-              ) : (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => onEditPlaylist(playlist)}
-                  className="text-[11px] text-slate-500 hover:text-teal-400 underline underline-offset-4"
+                  disabled={playableCount === 0}
+                  onClick={() => {
+                    const scopeLabel =
+                      effectiveSelectedSection !== null
+                        ? `${playlist.name} (${selectedSectionLabel})`
+                        : isSubFiltered || playlistAlbumFilter.sections.length > 0
+                          ? `Filtered ${playlist.name}`
+                          : playlist.name;
+                    onStartPlaylistRotation(
+                      playlist.id,
+                      undefined,
+                      displayedSubsetIds,
+                      scopeLabel,
+                    );
+                  }}
+                  title={
+                    sessionDurationMinutes && sessionDurationMinutes > 0
+                      ? `Orders a ${formatSessionDurationLabel(sessionDurationMinutes)} block with ${ROTATION_MODE_META[playlist.rotationMode].label} from ${playableCount} playable album${playableCount === 1 ? "" : "s"}, then auto-switches to shuffle`
+                      : `Applies ${ROTATION_MODE_META[playlist.rotationMode].label} to all ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently displayed`
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400 shadow-sm"
                 >
-                  + Add description
+                  <Play size={14} fill="currentColor" />
+                  {effectiveSelectedSection !== null
+                    ? `Rotate ${isSubFiltered ? "Filtered" : "Section"} (${playableCount})`
+                    : isSubFiltered || playlistAlbumFilter.sections.length > 0
+                      ? `Rotate Filtered (${playableCount})`
+                      : playlist.cursorAlbumId
+                        ? `Resume Rotation (${playableCount})`
+                        : `Start Rotation (${playableCount})`}
                 </button>
-              )}
 
-              {playlist.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {playlist.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-teal-400"
-                    >
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              )}
+                <button
+                  type="button"
+                  disabled={playableCount === 0}
+                  onClick={() => {
+                    const playableIds = displayedIds.filter((id) => {
+                      const alb = albumMap.get(id);
+                      return alb ? isAlbumPlayable(alb) : false;
+                    });
+                    const picked = pickRandomAlbumId(
+                      playableIds,
+                      statsMap,
+                      currentAlbumId,
+                    );
+                    if (picked) {
+                      const scopeLabel =
+                        effectiveSelectedSection !== null
+                          ? `${playlist.name} (${selectedSectionLabel})`
+                          : isSubFiltered || playlistAlbumFilter.sections.length > 0
+                            ? `Filtered ${playlist.name}`
+                            : playlist.name;
+                      onStartPlaylistRotation(
+                        playlist.id,
+                        picked,
+                        displayedSubsetIds,
+                        scopeLabel,
+                      );
+                    }
+                  }}
+                  title="Pick a random playable album in the current view (weighted away from recent plays)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
+                >
+                  <Shuffle size={13} />
+                  Random
+                </button>
+
+                {unaddedAlbumsForPlaylist.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddExisting((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold uppercase tracking-wider border border-slate-700"
+                  >
+                    <Plus size={13} />
+                    Add Existing
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {playlist.description ? (
+              <div className="w-full">
+                <div
+                  className={
+                    descExpanded
+                      ? ""
+                      : "max-h-28 overflow-hidden relative after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-6 after:bg-gradient-to-t after:from-slate-900/95 after:to-transparent"
+                  }
+                >
+                  <MarkdownProse content={playlist.description} />
+                </div>
+                {(playlist.description.length > 220 ||
+                  playlist.description.split("\n").length > 4) && (
+                  <button
+                    type="button"
+                    onClick={() => setDescExpanded((v) => !v)}
+                    className="mt-1.5 text-xs font-mono text-teal-400 hover:underline"
+                  >
+                    {descExpanded ? "Show less" : "Read full vibe notes"}
+                  </button>
+                )}
+              </div>
+            ) : (
               <button
                 type="button"
-                disabled={playableCount === 0}
-                onClick={() =>
-                  onStartPlaylistRotation(
-                    playlist.id,
-                    undefined,
-                    displayedSubsetIds,
-                  )
-                }
-                title={`Applies ${ROTATION_MODE_META[playlist.rotationMode].label} strictly to the ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently displayed`}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400 shadow-sm"
+                onClick={() => onEditPlaylist(playlist)}
+                className="text-[11px] text-slate-500 hover:text-teal-400 underline underline-offset-4"
               >
-                <Play size={14} fill="currentColor" />
-                {effectiveSelectedSection !== null
-                  ? `Rotate ${isSubFiltered ? "Filtered" : "Section"} (${playableCount})`
-                  : isSubFiltered || playlistAlbumFilter.sections.length > 0
-                    ? `Rotate Filtered (${playableCount})`
-                    : playlist.cursorAlbumId
-                      ? `Resume Rotation (${playableCount})`
-                      : `Start Rotation (${playableCount})`}
+                + Add description
               </button>
+            )}
 
-              {unaddedAlbumsForPlaylist.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAddExisting((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold uppercase tracking-wider border border-slate-700"
-                >
-                  <Plus size={13} />
-                  Add Existing
-                </button>
-              )}
-            </div>
+            {playlist.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {playlist.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-teal-400"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Playlist Toolbar */}
@@ -1211,6 +1271,33 @@ export function PlaylistView({
                 ).map((mode) => (
                   <option key={mode} value={mode}>
                     {ROTATION_MODE_META[mode].label}
+                  </option>
+                ))}
+              </select>
+
+              <label
+                htmlFor="playlist-session-duration"
+                className="text-[11px] text-slate-500 uppercase ml-1"
+              >
+                Session:
+              </label>
+              <select
+                id="playlist-session-duration"
+                value={sessionDurationMinutes === null ? "full" : String(sessionDurationMinutes)}
+                onChange={(e) =>
+                  onChangeSessionDuration(
+                    e.target.value === "full" ? null : Number(e.target.value),
+                  )
+                }
+                title="Target length for the ordered listening block. When it ends, an alert appears at the top and playback switches to shuffle from this view."
+                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-teal-500"
+              >
+                {SESSION_DURATION_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.label}
+                    value={opt.minutes === null ? "full" : String(opt.minutes)}
+                  >
+                    {opt.label}
                   </option>
                 ))}
               </select>
@@ -1531,6 +1618,38 @@ export function PlaylistView({
                           }`}
                         >
                           {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                    Hide Played Within
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {([null, 7, 30, 60] as const).map((days) => {
+                      const active =
+                        (playlistAlbumFilter.hidePlayedWithinDays ?? null) ===
+                        days;
+                      return (
+                        <button
+                          key={days ?? "off"}
+                          type="button"
+                          onClick={() =>
+                            setPlaylistAlbumFilter((prev) => ({
+                              ...prev,
+                              hidePlayedWithinDays: days,
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded border text-[11px] transition-colors ${
+                            active
+                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {days === null ? "Off" : `${days}d`}
                         </button>
                       );
                     })}
@@ -1878,11 +1997,69 @@ export function PlaylistView({
               <button
                 type="button"
                 disabled={playableCount === 0}
+                onClick={() => {
+                  const playableIds = displayedAlbums
+                    .filter(isAlbumPlayable)
+                    .map((a) => a.id);
+                  const picked = pickRandomAlbumId(
+                    playableIds,
+                    statsMap,
+                    currentAlbumId,
+                  );
+                  if (picked) {
+                    onPlayAlbum(picked, null, playableIds);
+                  }
+                }}
+                title="Pick a random playable album in this view (weighted away from recent plays)"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
+              >
+                <Shuffle size={13} />
+                Random
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                <label
+                  htmlFor="library-session-duration"
+                  className="text-[11px] text-slate-500 uppercase"
+                >
+                  Session:
+                </label>
+                <select
+                  id="library-session-duration"
+                  value={sessionDurationMinutes === null ? "full" : String(sessionDurationMinutes)}
+                  onChange={(e) =>
+                    onChangeSessionDuration(
+                      e.target.value === "full" ? null : Number(e.target.value),
+                    )
+                  }
+                  title="Target length for the ordered listening block. When it ends, an alert appears at the top and playback switches to shuffle from this view."
+                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-teal-500"
+                >
+                  {SESSION_DURATION_OPTIONS.map((opt) => (
+                    <option
+                      key={opt.label}
+                      value={opt.minutes === null ? "full" : String(opt.minutes)}
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                disabled={playableCount === 0}
                 onClick={() =>
                   onStartCustomRotation(
                     displayedAlbums.map((a) => a.id),
                     activeView === "dusty" ? "dusty-first" : "shuffle",
+                    activeView === "dusty" ? "Rediscover" : "All Albums",
                   )
+                }
+                title={
+                  sessionDurationMinutes && sessionDurationMinutes > 0
+                    ? `Orders a ${formatSessionDurationLabel(sessionDurationMinutes)} block from ${playableCount} playable album${playableCount === 1 ? "" : "s"}, then auto-switches to shuffle`
+                    : `Rotates all ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently shown`
                 }
                 className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400"
               >
@@ -2106,6 +2283,7 @@ export function PlaylistView({
                         playlist.id,
                         undefined,
                         displayedSubsetIds,
+                        `${playlist.name} (${selectedSectionLabel})`,
                       )
                     }
                     title={`Play ${playableCount} playable album${playableCount === 1 ? "" : "s"} in ${selectedSectionLabel} (${ROTATION_MODE_META[playlist.rotationMode].label})`}
@@ -2348,6 +2526,7 @@ export function PlaylistView({
                               playlist.id,
                               undefined,
                               scopeIds,
+                              `${playlist.name} (${section.label})`,
                             )
                           }
                           title={`Play ${section.items.filter((a) => isAlbumPlayable(a)).length} playable album${section.items.filter((a) => isAlbumPlayable(a)).length === 1 ? "" : "s"} in ${section.label} (${ROTATION_MODE_META[playlist.rotationMode].label})`}

@@ -25,6 +25,7 @@ export function HistoryView({
   onClearHistory,
 }: HistoryViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+  const [nowMs] = useState(() => Date.now());
 
   const albumMap = useMemo(
     () => new Map(albums.map((a) => [a.id, a])),
@@ -39,18 +40,37 @@ export function HistoryView({
     let completed = 0;
     let totalSeconds = 0;
     const uniqueAlbums = new Set<string>();
+    const recent90dAlbums = new Set<string>();
+    const ninetyDaysAgoMs = nowMs - 90 * 24 * 60 * 60 * 1000;
     for (const ev of history) {
       if (ev.completed) completed += 1;
       totalSeconds += ev.durationPlayedSeconds || 0;
       uniqueAlbums.add(ev.albumId);
+      if (
+        albumMap.has(ev.albumId) &&
+        Date.parse(ev.startedAt) >= ninetyDaysAgoMs
+      ) {
+        recent90dAlbums.add(ev.albumId);
+      }
     }
+    const libraryCount = albums.length;
+    const coverage90dPct =
+      libraryCount > 0
+        ? Math.min(100, Math.round((recent90dAlbums.size / libraryCount) * 100))
+        : 0;
+    const completionPct =
+      history.length > 0 ? Math.round((completed / history.length) * 100) : 0;
     return {
       sessions: history.length,
       completed,
       totalSeconds,
       uniqueAlbums: uniqueAlbums.size,
+      recent90dCount: recent90dAlbums.size,
+      libraryCount,
+      coverage90dPct,
+      completionPct,
     };
-  }, [history]);
+  }, [history, albums, albumMap, nowMs]);
 
   return (
     <div className="space-y-5 font-mono">
@@ -103,7 +123,7 @@ export function HistoryView({
       </div>
 
       {/* Summary Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
           <div className="text-[10px] text-slate-400 uppercase">Sessions</div>
           <div className="text-2xl font-black text-slate-100 mt-1">
@@ -132,6 +152,25 @@ export function HistoryView({
           </div>
           <div className="text-2xl font-black text-slate-100 mt-1">
             {formatDuration(summary.totalSeconds)}
+          </div>
+        </div>
+        <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
+          <div className="text-[10px] text-slate-400 uppercase">
+            90d Coverage
+          </div>
+          <div className="text-2xl font-black text-teal-300 mt-1">
+            {summary.coverage90dPct}%
+          </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {summary.recent90dCount} / {summary.libraryCount} albums
+          </div>
+        </div>
+        <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
+          <div className="text-[10px] text-slate-400 uppercase">
+            Completion Rate
+          </div>
+          <div className="text-2xl font-black text-slate-100 mt-1">
+            {summary.completionPct}%
           </div>
         </div>
       </div>

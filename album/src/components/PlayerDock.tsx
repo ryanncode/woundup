@@ -37,6 +37,8 @@ import {
   type YTPlayerInstance,
   type YTPlayerOptions,
 } from "../youtube/iframeApi";
+import { formatSessionDurationLabel } from "../rotation/scheduler";
+import type { ActiveSessionBlock } from "../store/useAlbumStore";
 import { EXTERNAL_PLATFORM_META, formatDuration } from "./shared";
 
 interface PlayerDockProps {
@@ -45,6 +47,7 @@ interface PlayerDockProps {
   selectedPlaylist?: GenrePlaylist | null;
   hasPlayableInContext?: boolean;
   rotationQueue: string[];
+  sessionBlock?: ActiveSessionBlock | null;
   albums: AlbumRecord[];
   isPlaying: boolean;
   playbackNonce: number;
@@ -132,6 +135,7 @@ export function PlayerDock({
   selectedPlaylist,
   hasPlayableInContext = false,
   rotationQueue,
+  sessionBlock,
   albums,
   isPlaying,
   playbackNonce,
@@ -1022,10 +1026,15 @@ export function PlayerDock({
       {/* Expandable Rotation Queue (opens directly below player, above playlist) */}
       {queueOpen && (
         <div className="border-t border-slate-800 bg-slate-950/95 max-h-56 overflow-y-auto px-4 sm:px-6 py-3">
-          <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center justify-between mb-2 gap-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-teal-400">
               Rotation Queue ({rotationQueue.length} albums)
               {activePlaylist ? ` · ${activePlaylist.name}` : ""}
+              {sessionBlock?.phase === "active"
+                ? ` · ${formatSessionDurationLabel(sessionBlock.targetMinutes)} session (~${formatDuration(sessionBlock.estimatedSeconds)})`
+                : sessionBlock?.phase === "ended-shuffle"
+                  ? ` · Shuffled after ${formatSessionDurationLabel(sessionBlock.targetMinutes)} session`
+                  : ""}
             </span>
             <button
               type="button"
@@ -1035,6 +1044,37 @@ export function PlayerDock({
               Close
             </button>
           </div>
+          {rotationQueue.length > 1 && (
+            <div className="mb-3 flex items-end gap-1 h-7 px-2 py-1 rounded bg-slate-900/90 border border-slate-800">
+              <span className="text-[9px] uppercase tracking-wider text-slate-400 mr-1.5 self-center shrink-0">
+                Energy Arc
+              </span>
+              <div className="flex-1 flex items-end gap-0.5 h-full min-w-0">
+                {rotationQueue.slice(0, 60).map((id, idx) => {
+                  const alb = albumMap.get(id);
+                  if (!alb) return null;
+                  const level = alb.energy ?? (alb.pace === "slow" ? 2 : alb.pace === "driving" ? 4 : 3);
+                  const heightPct = Math.max(20, Math.min(100, Math.round((level / 5) * 100)));
+                  const isActive = id === currentAlbum.id;
+                  return (
+                    <button
+                      key={`spark-${id}-${idx}`}
+                      type="button"
+                      onClick={() => onSelectQueueAlbum(id)}
+                      title={`${idx + 1}. ${alb.artist} — ${alb.title} (Energy ${level}/5)`}
+                      aria-label={`Jump to ${alb.title}, energy ${level} of 5`}
+                      className={`flex-1 max-w-3 min-w-[2px] rounded-t transition-colors ${
+                        isActive
+                          ? "bg-teal-400"
+                          : "bg-slate-700 hover:bg-teal-600/80"
+                      }`}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
             {rotationQueue.map((id, idx) => {
               const alb = albumMap.get(id);

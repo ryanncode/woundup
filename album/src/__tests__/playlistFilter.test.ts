@@ -6,6 +6,7 @@ import {
   EMPTY_PLAYLIST_FILTER,
   collectPlaylistSectionFacets,
   collectPlaylistTagFacets,
+  computeAlbumPlaybackStats,
   countActivePlaylistAlbumFilters,
   countActivePlaylistFilters,
   filterPlaylistAlbums,
@@ -17,7 +18,7 @@ import {
   parseMarkdownPlaylist,
   parsedMarkdownToRecords,
 } from "../sync/markdownIngest";
-import type { AlbumRecord, GenrePlaylist } from "../types/schema";
+import type { AlbumRecord, GenrePlaylist, PlaybackEvent } from "../types/schema";
 
 const dbMocks = vi.hoisted(() => ({
   putPlaylist: vi.fn(async () => {}),
@@ -445,5 +446,117 @@ describe("playlist subsection extraction & filtered rotation", () => {
     updated = useAlbumStore.getState().playlists.find((p) => p.id === pl.id)!;
     expect(updated.albumIds).toEqual([a3.id, a1.id, a4.id, a2.id]);
     expect(updated.albumSections?.[a2.id]).toBeUndefined();
+  });
+
+  it("filters out recently played albums with hidePlayedWithinDays while keeping never-played albums", () => {
+    const nowMs = Date.parse("2026-12-18T00:00:00.000Z");
+    const aRecent: AlbumRecord = {
+      id: "yt:OLAK5uy_recent",
+      title: "Recent",
+      artist: "A",
+      youtubePlaylistId: "OLAK5uy_recent",
+      tags: [],
+      linkStatus: "ok",
+      addedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const aMid: AlbumRecord = {
+      id: "yt:OLAK5uy_mid",
+      title: "Mid",
+      artist: "B",
+      youtubePlaylistId: "OLAK5uy_mid",
+      tags: [],
+      linkStatus: "ok",
+      addedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const aOld: AlbumRecord = {
+      id: "yt:OLAK5uy_old",
+      title: "Old",
+      artist: "C",
+      youtubePlaylistId: "OLAK5uy_old",
+      tags: [],
+      linkStatus: "ok",
+      addedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const aNever: AlbumRecord = {
+      id: "yt:OLAK5uy_never",
+      title: "Never",
+      artist: "D",
+      youtubePlaylistId: "OLAK5uy_never",
+      tags: [],
+      linkStatus: "ok",
+      addedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    const all = [aRecent, aMid, aOld, aNever];
+    const pl: GenrePlaylist = {
+      id: "pl_cooldown",
+      name: "Cooldown",
+      description: "",
+      tags: [],
+      rotationMode: "sequential",
+      albumIds: all.map((a) => a.id),
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+
+    const history: PlaybackEvent[] = [
+      {
+        id: "ev1",
+        albumId: aRecent.id,
+        startedAt: "2026-12-15T00:00:00.000Z", // 3d ago
+        endedAt: "2026-12-15T01:00:00.000Z",
+        durationPlayedSeconds: 3600,
+        completed: true,
+      },
+      {
+        id: "ev2",
+        albumId: aMid.id,
+        startedAt: "2026-11-28T00:00:00.000Z", // 20d ago
+        endedAt: "2026-11-28T01:00:00.000Z",
+        durationPlayedSeconds: 3600,
+        completed: true,
+      },
+      {
+        id: "ev3",
+        albumId: aOld.id,
+        startedAt: "2026-11-01T00:00:00.000Z", // 47d ago
+        endedAt: "2026-11-01T01:00:00.000Z",
+        durationPlayedSeconds: 3600,
+        completed: true,
+      },
+    ];
+
+    const stats = computeAlbumPlaybackStats(all, history, 60, nowMs);
+
+    expect(
+      countActivePlaylistAlbumFilters({
+        ...EMPTY_PLAYLIST_ALBUM_FILTER,
+        hidePlayedWithinDays: 30,
+      }),
+    ).toBe(1);
+    expect(
+      countActivePlaylistAlbumFilters({
+        ...EMPTY_PLAYLIST_ALBUM_FILTER,
+        hidePlayedWithinDays: null,
+      }),
+    ).toBe(0);
+
+    expect(
+      filterPlaylistAlbums(pl, all, { hidePlayedWithinDays: 7 }, stats).map(
+        (a) => a.id,
+      ),
+    ).toEqual([aMid.id, aOld.id, aNever.id]);
+
+    expect(
+      filterPlaylistAlbums(pl, all, { hidePlayedWithinDays: 30 }, stats).map(
+        (a) => a.id,
+      ),
+    ).toEqual([aOld.id, aNever.id]);
+
+    expect(
+      filterPlaylistAlbums(pl, all, { hidePlayedWithinDays: 60 }, stats).map(
+        (a) => a.id,
+      ),
+    ).toEqual([aNever.id]);
   });
 });

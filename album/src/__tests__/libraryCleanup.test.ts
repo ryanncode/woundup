@@ -11,6 +11,8 @@ const dbMocks = vi.hoisted(() => ({
   deleteAlbumRecord: vi.fn(async () => {}),
   putPlaylist: vi.fn(async () => {}),
   savePlaylistOrderToDb: vi.fn(async () => {}),
+  replaceLibraryCollections: vi.fn(async () => {}),
+  markDefaultsSeeded: vi.fn(async () => {}),
 }));
 
 vi.mock("../db/indexedDb", async () => {
@@ -24,6 +26,8 @@ vi.mock("../db/indexedDb", async () => {
     deleteAlbumRecord: dbMocks.deleteAlbumRecord,
     putPlaylist: dbMocks.putPlaylist,
     savePlaylistOrderToDb: dbMocks.savePlaylistOrderToDb,
+    replaceLibraryCollections: dbMocks.replaceLibraryCollections,
+    markDefaultsSeeded: dbMocks.markDefaultsSeeded,
   };
 });
 
@@ -170,5 +174,54 @@ describe("playlist deletion impact & orphaned library cleanup", () => {
     const secondPass = await useAlbumStore.getState().cleanOrphanedAlbums();
     expect(secondPass).toBe(0);
     expect(dbMocks.deleteAlbumRecords).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the entire library, stops playback, clears playlist order, and keeps defaultsSeeded", async () => {
+    useAlbumStore.setState({
+      currentAlbumId: "yt:a",
+      isPlaying: true,
+      selectedPlaylistId: "pl_1",
+      activeView: "playlist",
+      history: [
+        {
+          id: "ev_1",
+          albumId: "yt:a",
+          startedAt: "2026-12-18T00:00:00.000Z",
+          durationPlayedSeconds: 60,
+          completed: false,
+        },
+      ],
+      savedQueries: [
+        {
+          id: "sq_1",
+          name: "Ambient",
+          includeAll: ["ambient"],
+          includeAny: [],
+          exclude: [],
+          createdAt: "2026-12-18T00:00:00.000Z",
+        },
+      ],
+    });
+
+    await useAlbumStore.getState().clearLibrary();
+
+    const next = useAlbumStore.getState();
+    expect(next.albums).toEqual([]);
+    expect(next.playlists).toEqual([]);
+    expect(next.savedQueries).toEqual([]);
+    expect(next.history).toEqual([]);
+    expect(next.rotationQueue).toEqual([]);
+    expect(next.currentAlbumId).toBeNull();
+    expect(next.selectedPlaylistId).toBeNull();
+    expect(next.activeView).toBe("all");
+    expect(next.isPlaying).toBe(false);
+    expect(dbMocks.replaceLibraryCollections).toHaveBeenCalledWith({
+      albums: [],
+      playlists: [],
+      savedQueries: [],
+      history: [],
+    });
+    expect(dbMocks.savePlaylistOrderToDb).toHaveBeenCalledWith([]);
+    expect(dbMocks.markDefaultsSeeded).toHaveBeenCalledTimes(1);
   });
 });

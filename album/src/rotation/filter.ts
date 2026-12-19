@@ -422,6 +422,7 @@ export interface PlaylistAlbumFilterCriteria {
   paces: TempoPace[];
   kinds: AlbumKind[];
   playability: PlaylistAlbumPlayability;
+  hidePlayedWithinDays?: number | null;
 }
 
 export const EMPTY_PLAYLIST_ALBUM_FILTER: PlaylistAlbumFilterCriteria = {
@@ -434,6 +435,7 @@ export const EMPTY_PLAYLIST_ALBUM_FILTER: PlaylistAlbumFilterCriteria = {
   paces: [],
   kinds: [],
   playability: "all",
+  hidePlayedWithinDays: null,
 };
 
 export const BACK_CATALOGUE_SECTION = "__back_catalogue__";
@@ -468,7 +470,8 @@ export function countActivePlaylistAlbumFilters(
     (criteria.arcRoles?.length ?? 0) +
     (criteria.paces?.length ?? 0) +
     (criteria.kinds?.length ?? 0) +
-    (criteria.playability && criteria.playability !== "all" ? 1 : 0)
+    (criteria.playability && criteria.playability !== "all" ? 1 : 0) +
+    (criteria.hidePlayedWithinDays && criteria.hidePlayedWithinDays > 0 ? 1 : 0)
   );
 }
 
@@ -721,6 +724,17 @@ export function filterPlaylistAlbums(
         playability === "never-played" &&
         !(statsMap?.get(album.id)?.isNeverPlayed ?? true)
       ) {
+        return false;
+      }
+    }
+
+    if (
+      criteria.hidePlayedWithinDays &&
+      criteria.hidePlayedWithinDays > 0 &&
+      statsMap
+    ) {
+      const days = statsMap.get(album.id)?.daysSinceLastPlay;
+      if (days !== undefined && days < criteria.hidePlayedWithinDays) {
         return false;
       }
     }

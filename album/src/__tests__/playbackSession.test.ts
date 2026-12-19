@@ -183,4 +183,114 @@ describe("playback session switching & playbackNonce", () => {
     expect(next.syncNotice).toContain(alb3.title);
     expect(dbMocks.putPlaybackEvent).toHaveBeenCalledTimes(1);
   });
+
+  it("alerts at session block end and auto-switches to shuffle from the launched view pool", async () => {
+    const six = [1, 2, 3, 4, 5, 6].map((n) => ({
+      ...makeAlbum(`yt:OLAK5uy_sess000${n}`, `Session Album ${n}`),
+      artist: `Artist ${n}`,
+    }));
+    const pl: GenrePlaylist = {
+      ...makePlaylist("pl_session", "Long Crate", six.map((a) => a.id)),
+      rotationMode: "sequential",
+    };
+
+    useAlbumStore.setState({
+      hydrated: true,
+      albums: six,
+      playlists: [pl],
+      history: [],
+      settings: {
+        ...DEFAULT_ALBUM_SETTINGS,
+        sessionDurationMinutes: 90, // 2 x 45m albums
+        autoAdvanceOnAlbumEnd: true,
+      },
+      rotationQueue: [],
+      rotationPlaylistId: null,
+      sessionBlock: null,
+      sessionEndAlert: null,
+      currentAlbumId: null,
+      activeSessionEventId: null,
+      rapidEndStreak: 0,
+    });
+
+    useAlbumStore.getState().startPlaylistRotation(pl.id, undefined, pl.albumIds, pl.name);
+    let state = useAlbumStore.getState();
+    expect(state.rotationQueue).toEqual([six[0].id, six[1].id]);
+    expect(state.sessionBlock?.phase).toBe("active");
+    expect(state.sessionBlock?.poolAlbumIds).toHaveLength(6);
+
+    // Finish album #1 -> advances to album #2 without alerting yet
+    await useAlbumStore.getState().recordPlaybackTick({
+      secondsDelta: 120,
+      trackIndex: 0,
+      trackTimeSeconds: 120,
+      totalTracks: 8,
+      trackDurationSeconds: 240,
+    });
+    await useAlbumStore.getState().handleAlbumEnded();
+    state = useAlbumStore.getState();
+    expect(state.currentAlbumId).toBe(six[1].id);
+    expect(state.sessionEndAlert).toBeNull();
+    expect(state.sessionBlock?.phase).toBe("active");
+
+    // Finish album #2 (end of 1.5h block) -> alerts at top and auto-switches to shuffle over all 6
+    await useAlbumStore.getState().recordPlaybackTick({
+      secondsDelta: 120,
+      trackIndex: 0,
+      trackTimeSeconds: 120,
+      totalTracks: 8,
+      trackDurationSeconds: 240,
+    });
+    await useAlbumStore.getState().handleAlbumEnded();
+    state = useAlbumStore.getState();
+    expect(state.sessionBlock?.phase).toBe("ended-shuffle");
+    expect(state.sessionEndAlert).toContain("1.5h block");
+    expect(state.sessionEndAlert).toContain("Long Crate");
+    expect(state.rotationQueue).toHaveLength(6);
+    // Immediately picks a fresh album outside the completed 2-album block
+    expect([six[0].id, six[1].id]).not.toContain(state.currentAlbumId);
+    expect(state.isPlaying).toBe(true);
+  });
+
+  it("rolls over to shuffle when elapsed real playback reaches the session target mid-block", async () => {
+    const four = [1, 2, 3, 4].map((n) => ({
+      ...makeAlbum(`yt:OLAK5uy_time000${n}`, `Mix ${n}`),
+      artist: `DJ ${n}`,
+    }));
+    const pl = makePlaylist("pl_time", "Mixes", four.map((a) => a.id));
+
+    useAlbumStore.setState({
+      hydrated: true,
+      albums: four,
+      playlists: [pl],
+      history: [],
+      settings: {
+        ...DEFAULT_ALBUM_SETTINGS,
+        sessionDurationMinutes: 90,
+        autoAdvanceOnAlbumEnd: true,
+      },
+      sessionBlock: null,
+      sessionEndAlert: null,
+      rapidEndStreak: 0,
+    });
+
+    useAlbumStore.getState().startPlaylistRotation(pl.id, undefined, pl.albumIds, pl.name);
+    expect(useAlbumStore.getState().rotationQueue).toHaveLength(2);
+
+    // Simulate playing a full 90-minute stream inside the very first entry
+    await useAlbumStore.getState().recordPlaybackTick({
+      secondsDelta: 90 * 60,
+      trackIndex: 0,
+      trackTimeSeconds: 90 * 60,
+      totalTracks: 1,
+      trackDurationSeconds: 90 * 60,
+    });
+    await useAlbumStore.getState().handleAlbumEnded();
+
+    const state = useAlbumStore.getState();
+    expect(state.sessionBlock?.phase).toBe("ended-shuffle");
+    expect(state.sessionEndAlert).toContain("1.5h block");
+    expect(state.rotationQueue).toHaveLength(4);
+    expect(state.currentAlbumId).not.toBe(four[0].id);
+  });
 });

@@ -138,10 +138,22 @@ export interface AlbumSettings {
   autoAdvanceOnAlbumEnd: boolean;
   autoSkipErrorAlbums: boolean;
   keepScreenAwake: boolean;
+  sessionDurationMinutes: number | null;
   viewMode: ViewMode;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
 }
+
+export const SESSION_DURATION_OPTIONS: ReadonlyArray<{
+  minutes: number | null;
+  label: string;
+}> = [
+  { minutes: 90, label: "1.5h" },
+  { minutes: 180, label: "3h" },
+  { minutes: 360, label: "6h" },
+  { minutes: 540, label: "9h" },
+  { minutes: null, label: "Full" },
+];
 
 export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
   dustyThresholdDays: 60,
@@ -149,6 +161,7 @@ export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
   autoAdvanceOnAlbumEnd: true,
   autoSkipErrorAlbums: false,
   keepScreenAwake: true,
+  sessionDurationMinutes: 180,
   viewMode: "list",
   sidebarCollapsed: false,
   sidebarWidth: 288,

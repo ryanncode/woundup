@@ -81,8 +81,17 @@ describe("defaultLibrary starter playlists", () => {
       (a) => a.artist === "LCD Soundsystem" && a.title === "Sound of Silver",
     );
     expect(soundOfSilver).toBeTruthy();
+    expect(soundOfSilver?.youtubePlaylistId).toBe(
+      "OLAK5uy_m0Xrn_nSfUq_xtf4HJpXxCybp-AKTJ7AM",
+    );
     expect(document.playlists[1].albumIds).toContain(soundOfSilver!.id);
     expect(document.playlists[2].albumIds).toContain(soundOfSilver!.id);
+
+    const tracksOnly = document.albums.filter((a) => a.kind === "track");
+    expect(tracksOnly.map((a) => a.title).sort()).toEqual([
+      "Ho, Why Is You Here?",
+      "Nightmare Vacation",
+    ]);
   });
 
   it("excludes backroom vetting notes, citations, and divisive generation buckets", () => {

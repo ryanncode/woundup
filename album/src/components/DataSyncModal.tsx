@@ -67,6 +67,7 @@ interface DataSyncModalProps {
   onSyncFromDisk: (mode: "merge" | "replace") => Promise<MergeSummary | null>;
   onSyncToDisk: () => Promise<void>;
   onCleanOrphanedAlbums: () => Promise<number>;
+  onClearLibrary: () => Promise<void>;
 }
 
 export function DataSyncModal({
@@ -92,6 +93,7 @@ export function DataSyncModal({
   onSyncFromDisk,
   onSyncToDisk,
   onCleanOrphanedAlbums,
+  onClearLibrary,
 }: DataSyncModalProps) {
   const [tab, setTab] = useState<SyncModalTab>(initialTab);
   const [importText, setImportText] = useState("");
@@ -105,6 +107,7 @@ export function DataSyncModal({
     String(settings.dustyThresholdDays),
   );
   const [confirmClean, setConfirmClean] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const orphanedAlbums = getOrphanedAlbums(albums, playlists);
 
   useEscapeKey(open, onClose);
@@ -196,6 +199,7 @@ export function DataSyncModal({
         setErrorMsg(null);
         setStatusMsg(null);
         setConfirmClean(false);
+        setConfirmClearAll(false);
       }}
       className={`px-3 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
         tab === id
@@ -657,48 +661,110 @@ export function DataSyncModal({
                       ? `${orphanedAlbums.length} album${orphanedAlbums.length === 1 ? "" : "s"} in your catalog ${orphanedAlbums.length === 1 ? "is" : "are"} not included in any active playlist.`
                       : "All albums in your library belong to at least one active playlist."}
                 </p>
-                {confirmClean && orphanedAlbums.length > 0 ? (
-                  <div className="p-3 rounded bg-rose-950/35 border border-rose-700/60 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-rose-200 font-bold">
-                      Remove {orphanedAlbums.length} unplaylisted album
-                      {orphanedAlbums.length === 1 ? "" : "s"}?
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction(async () => {
-                            const removed = await onCleanOrphanedAlbums();
-                            setConfirmClean(false);
-                            setStatusMsg(
-                              `Removed ${removed} unplaylisted album${removed === 1 ? "" : "s"} from library.`,
-                            );
-                          })
-                        }
-                        className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
-                      >
-                        Confirm Remove ({orphanedAlbums.length})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClean(false)}
-                        className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
-                      >
-                        Cancel
-                      </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {confirmClean && orphanedAlbums.length > 0 ? (
+                    <div className="w-full p-3 rounded bg-rose-950/35 border border-rose-700/60 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-rose-200 font-bold">
+                        Remove {orphanedAlbums.length} unplaylisted album
+                        {orphanedAlbums.length === 1 ? "" : "s"}?
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            runAction(async () => {
+                              const removed = await onCleanOrphanedAlbums();
+                              setConfirmClean(false);
+                              setStatusMsg(
+                                `Removed ${removed} unplaylisted album${removed === 1 ? "" : "s"} from library.`,
+                              );
+                            })
+                          }
+                          className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
+                        >
+                          Confirm Remove ({orphanedAlbums.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClean(false)}
+                          className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={orphanedAlbums.length === 0}
-                    onClick={() => setConfirmClean(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-slate-950 hover:bg-rose-950/60 border border-rose-700/60 hover:border-rose-500 text-rose-300 font-bold uppercase disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <Trash2 size={13} />
-                    Clean Library ({orphanedAlbums.length})
-                  </button>
-                )}
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={orphanedAlbums.length === 0}
+                      onClick={() => {
+                        setConfirmClearAll(false);
+                        setConfirmClean(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-slate-950 hover:bg-rose-950/60 border border-rose-700/60 hover:border-rose-500 text-rose-300 font-bold uppercase disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Trash2 size={13} />
+                      Clean Library ({orphanedAlbums.length})
+                    </button>
+                  )}
+
+                  {confirmClearAll &&
+                  (albums.length > 0 ||
+                    playlists.length > 0 ||
+                    savedQueries.length > 0 ||
+                    history.length > 0) ? (
+                    <div className="w-full p-3 rounded bg-rose-950/50 border border-rose-600 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-rose-100 font-bold">
+                        Clear all {playlists.length} playlist
+                        {playlists.length === 1 ? "" : "s"}, {albums.length}{" "}
+                        album{albums.length === 1 ? "" : "s"}, saved filters &amp;
+                        history?
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            runAction(async () => {
+                              await onClearLibrary();
+                              setConfirmClearAll(false);
+                              setStatusMsg(
+                                "Library cleared. Starter playlists will not re-appear on reload.",
+                              );
+                            })
+                          }
+                          className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
+                        >
+                          Confirm Clear All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearAll(false)}
+                          className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={
+                        albums.length === 0 &&
+                        playlists.length === 0 &&
+                        savedQueries.length === 0 &&
+                        history.length === 0
+                      }
+                      onClick={() => {
+                        setConfirmClean(false);
+                        setConfirmClearAll(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-slate-950 hover:bg-rose-950/70 border border-rose-700/80 hover:border-rose-500 text-rose-200 font-bold uppercase disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Trash2 size={13} />
+                      Clear Library
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

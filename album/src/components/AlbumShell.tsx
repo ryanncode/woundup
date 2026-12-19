@@ -10,6 +10,7 @@ import {
   Menu,
   PanelLeftOpen,
   RefreshCw,
+  Timer,
   WifiOff,
   X,
 } from "lucide-react";
@@ -302,8 +303,59 @@ export function AlbumShell({
         {(!store.isOnline ||
           store.diskModifiedExternally ||
           store.diskNeedsReconnect ||
+          store.sessionEndAlert ||
           store.syncNotice) && (
           <div className="px-4 pt-3 space-y-2 font-mono">
+            {store.sessionEndAlert && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="px-3 py-2.5 rounded bg-amber-950/75 border border-amber-500/80 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100"
+              >
+                <span className="flex items-center gap-2">
+                  <Timer size={14} className="text-amber-300 shrink-0" />
+                  <span>{store.sessionEndAlert}</span>
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {store.sessionBlock &&
+                    store.sessionBlock.poolAlbumIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const block = store.sessionBlock;
+                          if (!block) return;
+                          if (block.playlistId) {
+                            store.startPlaylistRotation(
+                              block.playlistId,
+                              undefined,
+                              block.poolAlbumIds,
+                              block.poolLabel,
+                            );
+                          } else {
+                            store.startCustomRotation(
+                              block.poolAlbumIds,
+                              undefined,
+                              "dusty-first",
+                              block.poolLabel,
+                            );
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold uppercase"
+                      >
+                        New Session
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => store.dismissSessionEndAlert()}
+                    aria-label="Dismiss session alert"
+                    className="text-amber-300 hover:text-white"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
             {!store.isOnline && (
               <div className="px-3 py-2 rounded bg-amber-950/60 border border-amber-700/50 flex items-center gap-2 text-xs text-amber-300">
                 <WifiOff size={14} className="shrink-0" />
@@ -376,6 +428,7 @@ export function AlbumShell({
               : store.albums.some(isAlbumPlayable)
           }
           rotationQueue={store.rotationQueue}
+          sessionBlock={store.sessionBlock}
           albums={store.albums}
           isPlaying={store.isPlaying}
           playbackNonce={store.playbackNonce}
@@ -432,12 +485,16 @@ export function AlbumShell({
               playlists={store.playlists}
               statsMap={statsMap}
               dustyThresholdDays={store.settings.dustyThresholdDays}
+              sessionDurationMinutes={store.settings.sessionDurationMinutes}
               viewMode={store.settings.viewMode}
               tagFilter={store.tagFilter}
               currentAlbumId={store.currentAlbumId}
               isPlaying={store.isPlaying}
               onChangeViewMode={(mode) =>
                 void store.updateSettings({ viewMode: mode })
+              }
+              onChangeSessionDuration={(minutes) =>
+                void store.updateSettings({ sessionDurationMinutes: minutes })
               }
               onUpdatePlaylistMode={(plId, mode) =>
                 void store.updatePlaylist(plId, { rotationMode: mode })
@@ -446,7 +503,9 @@ export function AlbumShell({
               onDeletePlaylist={openDeletePlaylist}
               onCleanOrphanedAlbums={store.cleanOrphanedAlbums}
               onStartPlaylistRotation={store.startPlaylistRotation}
-              onStartCustomRotation={store.startCustomRotation}
+              onStartCustomRotation={(albumIds, mode, poolLabel) =>
+                store.startCustomRotation(albumIds, undefined, mode, poolLabel)
+              }
               onPlayAlbum={store.playAlbumFromContext}
               onQueueNext={store.queueAlbumNext}
               onMarkAlbumPlayed={store.markAlbumPlayed}
@@ -629,6 +688,7 @@ export function AlbumShell({
           onSyncFromDisk={store.syncFromDisk}
           onSyncToDisk={store.syncToDisk}
           onCleanOrphanedAlbums={store.cleanOrphanedAlbums}
+          onClearLibrary={store.clearLibrary}
         />
       )}
     </div>
