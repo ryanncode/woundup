@@ -8,7 +8,6 @@ import {
   FolderSync,
   HardDrive,
   Menu,
-  PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
   WifiOff,
@@ -172,6 +171,11 @@ export function AlbumShell({
         onDeleteSavedQuery={store.deleteSavedTagQuery}
         onOpenNewPlaylist={openNewPlaylist}
         onOpenQuickAdd={openNewAlbum}
+        onReorderPlaylists={(orderedIds) =>
+          void store.reorderPlaylists(orderedIds)
+        }
+        installPromptAvailable={installPromptAvailable}
+        onPromptInstall={onPromptInstall}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -187,30 +191,22 @@ export function AlbumShell({
               <Menu size={16} />
             </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                void store.updateSettings({
-                  sidebarCollapsed: !store.settings.sidebarCollapsed,
-                })
-              }
-              className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 hover:text-white"
-              title={
-                store.settings.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"
-              }
-              aria-label={
-                store.settings.sidebarCollapsed ? "Show sidebar" : "Hide sidebar"
-              }
-            >
-              {store.settings.sidebarCollapsed ? (
+            {store.settings.sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={() =>
+                  void store.updateSettings({
+                    sidebarCollapsed: false,
+                  })
+                }
+                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 hover:text-white"
+                title="Show sidebar"
+                aria-label="Show sidebar"
+              >
                 <PanelLeftOpen size={15} />
-              ) : (
-                <PanelLeftClose size={15} />
-              )}
-              {store.settings.sidebarCollapsed && (
                 <span className="uppercase font-bold">Sidebar</span>
-              )}
-            </button>
+              </button>
+            )}
 
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400 truncate">
               {store.activeView === "playlist" && selectedPlaylist
@@ -239,7 +235,7 @@ export function AlbumShell({
               <button
                 type="button"
                 onClick={onPromptInstall}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-teal-500/60 text-[11px] text-teal-300 font-bold uppercase"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-teal-500/60 text-[11px] text-teal-300 font-bold uppercase"
               >
                 <Download size={12} />
                 Install PWA
@@ -249,6 +245,8 @@ export function AlbumShell({
             <button
               type="button"
               onClick={() => setMarkdownModalOpen(true)}
+              aria-label="Import Markdown playlists"
+              title="Import Markdown playlists"
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-teal-300 font-bold uppercase"
             >
               <FileText size={12} />
@@ -258,6 +256,11 @@ export function AlbumShell({
             <button
               type="button"
               onClick={() => openSyncModal("disk")}
+              aria-label={
+                store.syncMeta.linkedFileName
+                  ? `Data, sync and settings (linked: ${store.syncMeta.linkedFileName})`
+                  : "Data, sync and settings"
+              }
               title={
                 store.syncMeta.linkedFileName
                   ? `Linked: ${store.syncMeta.linkedFileName}`
@@ -285,7 +288,10 @@ export function AlbumShell({
                       ? store.syncMeta.linkedFileName
                       : "Data, Sync & Settings"}
               </span>
-              <span className="text-[9px] text-teal-400">
+              <span className="sm:hidden text-[10px] text-slate-200">
+                {store.syncMeta.linkedFileName ? "Sync" : "Settings"}
+              </span>
+              <span className="hidden sm:inline text-[9px] text-teal-400">
                 {store.syncMeta.linkedFileName ? "Sync" : "Local"}
               </span>
             </button>
@@ -301,7 +307,7 @@ export function AlbumShell({
             {!store.isOnline && (
               <div className="px-3 py-2 rounded bg-amber-950/60 border border-amber-700/50 flex items-center gap-2 text-xs text-amber-300">
                 <WifiOff size={14} className="shrink-0" />
-                <span>Offline — library ready locally, YouTube streaming paused</span>
+                <span>Offline — library ready locally, streaming paused</span>
               </div>
             )}
             {store.diskModifiedExternally && (
@@ -315,7 +321,7 @@ export function AlbumShell({
                 <button
                   type="button"
                   onClick={() => void store.syncFromDisk("merge")}
-                  className="px-3 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold uppercase"
+                  className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold uppercase"
                 >
                   Load Disk Changes
                 </button>
@@ -344,6 +350,7 @@ export function AlbumShell({
                 <button
                   type="button"
                   onClick={() => store.setSyncNotice(null)}
+                  aria-label="Dismiss notice"
                   className="text-teal-400 hover:text-white"
                 >
                   <X size={14} />

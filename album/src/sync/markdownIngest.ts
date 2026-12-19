@@ -148,7 +148,7 @@ function detectTimeSlotAndSeason(
   } else if (/\b(?:haze)\b/.test(hay)) {
     season = "haze";
   } else if (/\b(?:dark-academia|dark academia|thanksgiving|autumn|fall)\b/.test(hay)) {
-    season = "dark-academia";
+    season = "autumn";
   } else if (/\b(?:holiday|hearth|christmas|new-year|new year)\b/.test(hay)) {
     season = "hearth";
   }

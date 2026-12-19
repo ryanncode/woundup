@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   Clock,
-  Disc3,
+  Download,
+  GripVertical,
   History,
   Layers,
   PanelLeftClose,
@@ -17,6 +18,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import {
+  stepLiveReorder,
+  type RowBox,
+} from "../rotation/dragReorder";
 import {
   EMPTY_PLAYLIST_FILTER,
   collectPlaylistTagFacets,
@@ -78,6 +83,9 @@ interface PlaylistSidebarProps {
   onDeleteSavedQuery: (queryId: string) => void;
   onOpenNewPlaylist: () => void;
   onOpenQuickAdd: () => void;
+  onReorderPlaylists?: (orderedIds: string[]) => void;
+  installPromptAvailable?: boolean;
+  onPromptInstall?: () => void;
 }
 
 export function PlaylistSidebar({
@@ -101,6 +109,9 @@ export function PlaylistSidebar({
   onDeleteSavedQuery,
   onOpenNewPlaylist,
   onOpenQuickAdd,
+  onReorderPlaylists,
+  installPromptAvailable,
+  onPromptInstall,
 }: PlaylistSidebarProps) {
   const albumMap = useMemo(
     () => new Map(albums.map((a) => [a.id, a])),
@@ -113,12 +124,84 @@ export function PlaylistSidebar({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const [playlistDrag, setPlaylistDrag] = useState<{
+    draggedId: string;
+    liveIds: string[];
+  } | null>(null);
+  const playlistRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const playlistDragIdsRef = useRef<{
+    startIds: string[];
+    latestIds: string[];
+  } | null>(null);
+  const onReorderPlaylistsRef = useRef(onReorderPlaylists);
+
+  useEffect(() => {
+    onReorderPlaylistsRef.current = onReorderPlaylists;
+  });
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
     };
   }, []);
+
+  const activeDraggedPlaylistId = playlistDrag?.draggedId ?? null;
+
+  useEffect(() => {
+    if (!activeDraggedPlaylistId) return;
+
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+
+    const measureRects = (ids: string[]) => {
+      const rects = new Map<string, RowBox>();
+      for (const id of ids) {
+        const el = playlistRowRefs.current.get(id);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        rects.set(id, { top: r.top, bottom: r.bottom, height: r.height });
+      }
+      return rects;
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const refState = playlistDragIdsRef.current;
+      if (!refState) return;
+      const nextIds = stepLiveReorder(
+        refState.latestIds,
+        activeDraggedPlaylistId,
+        moveEvent.clientY,
+        measureRects(refState.latestIds),
+      );
+      const changed = nextIds.some((id, idx) => id !== refState.latestIds[idx]);
+      if (changed) {
+        refState.latestIds = nextIds;
+        setPlaylistDrag({ draggedId: activeDraggedPlaylistId, liveIds: nextIds });
+      }
+    };
+
+    const onPointerUp = () => {
+      const refState = playlistDragIdsRef.current;
+      playlistDragIdsRef.current = null;
+      setPlaylistDrag(null);
+      if (
+        refState &&
+        refState.latestIds.some((id, idx) => id !== refState.startIds[idx])
+      ) {
+        onReorderPlaylistsRef.current?.(refState.latestIds);
+      }
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      document.body.style.userSelect = prevUserSelect;
+    };
+  }, [activeDraggedPlaylistId]);
 
   const clampedWidth = Math.min(
     MAX_SIDEBAR_WIDTH,
@@ -176,6 +259,37 @@ export function PlaylistSidebar({
   );
 
   const activeFilterCount = countActivePlaylistFilters(playlistFilter);
+  const canDragPlaylists =
+    Boolean(onReorderPlaylists) &&
+    activeFilterCount === 0 &&
+    playlists.length > 1;
+
+  const displayedPlaylists = useMemo(() => {
+    if (!playlistDrag || !canDragPlaylists) return filteredPlaylists;
+    const byId = new Map(filteredPlaylists.map((p) => [p.id, p]));
+    const ordered: GenrePlaylist[] = [];
+    for (const id of playlistDrag.liveIds) {
+      const pl = byId.get(id);
+      if (pl) ordered.push(pl);
+    }
+    for (const pl of filteredPlaylists) {
+      if (!playlistDrag.liveIds.includes(pl.id)) ordered.push(pl);
+    }
+    return ordered;
+  }, [filteredPlaylists, playlistDrag, canDragPlaylists]);
+
+  function handlePlaylistDragStart(
+    e: React.PointerEvent<HTMLButtonElement>,
+    draggedId: string,
+  ) {
+    if (!canDragPlaylists || !onReorderPlaylists || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startIds = playlists.map((p) => p.id);
+    playlistDragIdsRef.current = { startIds, latestIds: startIds };
+    setPlaylistDrag({ draggedId, liveIds: startIds });
+  }
   const isRightNowPresetActive =
     playlistFilter.timeSlots.length === 1 &&
     playlistFilter.timeSlots[0] === currentContext.timeSlot &&
@@ -219,25 +333,22 @@ export function PlaylistSidebar({
       )}
       <aside
         style={{ "--sidebar-w": `${clampedWidth}px` } as React.CSSProperties}
-        className={`fixed lg:relative inset-y-0 left-0 lg:inset-auto z-[60] lg:z-auto w-72 shrink-0 bg-slate-900/95 border-r-2 border-slate-800 flex flex-col font-mono transition-transform duration-200 ${
+        className={`fixed lg:relative inset-y-0 left-0 lg:inset-auto z-[60] lg:z-auto w-72 shrink-0 bg-slate-900/95 border-r-2 border-slate-800 flex flex-col font-mono transition-[transform,visibility] duration-200 ${
           collapsed ? "lg:hidden" : "lg:w-[var(--sidebar-w)]"
         } ${
-          mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+          mobileOpen
+            ? "translate-x-0 visible pointer-events-auto"
+            : "-translate-x-full invisible pointer-events-none lg:translate-x-0 lg:visible lg:pointer-events-auto"
         }`}
       >
         {/* Header */}
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 shrink-0 rounded bg-teal-600 flex items-center justify-center border border-teal-500 shadow-inner">
-                <Disc3 className="text-white" size={16} />
-              </div>
-              <span className="font-black text-sm tracking-wider text-slate-100 uppercase truncate">
-                Album <span className="text-teal-400">Rotation</span>
-              </span>
-            </div>
-            <p className="mt-1 text-[10px] text-slate-500 uppercase tracking-widest truncate">
-              Local YouTube Library
+            <span className="font-black text-sm tracking-wider text-slate-100 uppercase truncate block">
+              Album <span className="text-teal-400">Rotation</span>
+            </span>
+            <p className="mt-0.5 text-[10px] text-slate-400 uppercase tracking-widest truncate">
+              Local Album Library
             </p>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -270,7 +381,7 @@ export function PlaylistSidebar({
                 onOpenQuickAdd();
                 onCloseMobile();
               }}
-              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded text-[11px] font-bold uppercase tracking-wider bg-teal-600 hover:bg-teal-500 text-white border border-teal-400 transition-colors"
+              className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded text-[11px] font-bold uppercase tracking-wider bg-teal-700 hover:bg-teal-600 text-white border border-teal-500 transition-colors"
             >
               <Plus size={14} />
               Add Album
@@ -293,7 +404,7 @@ export function PlaylistSidebar({
         <div className="flex-1 overflow-y-auto p-3 space-y-6">
           {/* Smart Views */}
           <div>
-            <div className="px-2 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-500">
+            <div className="px-2 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">
               Library Views
             </div>
             <div className="space-y-1">
@@ -326,7 +437,13 @@ export function PlaylistSidebar({
                   <Clock size={14} className="text-amber-400" />
                   Rediscover
                 </span>
-                <span className="text-[10px] text-amber-300 bg-amber-950/50 border border-amber-800/50 px-1.5 py-0.5 rounded">
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                    dustyAlbumsCount > 0
+                      ? "text-amber-300 bg-amber-950/50 border-amber-800/50"
+                      : "text-slate-400 bg-slate-950 border-slate-800"
+                  }`}
+                >
                   {dustyAlbumsCount}
                 </span>
               </button>
@@ -357,7 +474,7 @@ export function PlaylistSidebar({
                 <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
                   Playlists
                 </span>
-                <span className="text-[10px] text-slate-500">
+                <span className="text-[10px] text-slate-400">
                   {activeFilterCount > 0
                     ? `${filteredPlaylists.length}/${playlists.length}`
                     : playlists.length}
@@ -651,9 +768,8 @@ export function PlaylistSidebar({
             )}
 
             {playlists.length === 0 ? (
-              <div className="px-3 py-3 rounded border border-dashed border-slate-800 text-[11px] text-slate-500">
-                No playlists yet. Create a playlist or import{" "}
-                <code>.playlist.md</code> notes.
+              <div className="px-3 py-3 rounded border border-dashed border-slate-800 text-[11px] text-slate-400">
+                No playlists yet. Create one above or import Markdown notes.
               </div>
             ) : filteredPlaylists.length === 0 ? (
               <div className="px-3 py-4 rounded border border-dashed border-slate-800 text-center space-y-2 text-[11px] text-slate-400">
@@ -661,7 +777,7 @@ export function PlaylistSidebar({
                 <button
                   type="button"
                   onClick={resetPlaylistFilters}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-bold uppercase"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white text-[10px] font-bold uppercase"
                 >
                   <RotateCcw size={10} />
                   Show Full List ({playlists.length})
@@ -669,9 +785,10 @@ export function PlaylistSidebar({
               </div>
             ) : (
               <div className="space-y-1">
-                {filteredPlaylists.map((pl) => {
+                {displayedPlaylists.map((pl) => {
                   const isSelected =
                     activeView === "playlist" && selectedPlaylistId === pl.id;
+                  const isDragging = playlistDrag?.draggedId === pl.id;
                   const modeMeta = ROTATION_MODE_META[pl.rotationMode];
                   const playableCount = pl.albumIds.filter((id) => {
                     const a = albumMap.get(id);
@@ -680,19 +797,47 @@ export function PlaylistSidebar({
                   return (
                     <div
                       key={pl.id}
-                      className={`group flex items-center gap-1 rounded border transition-colors ${
-                        isSelected
-                          ? "bg-teal-950/60 border-teal-500/40 text-teal-200"
-                          : "border-transparent hover:bg-slate-800/70 text-slate-300"
+                      ref={(el) => {
+                        if (el) {
+                          playlistRowRefs.current.set(pl.id, el);
+                        } else {
+                          playlistRowRefs.current.delete(pl.id);
+                        }
+                      }}
+                      className={`group flex items-center gap-0.5 rounded border transition-colors ${
+                        isDragging
+                          ? "bg-teal-950/80 border-teal-400 ring-1 ring-teal-400/50 shadow-lg relative z-10 text-teal-100"
+                          : isSelected
+                            ? "bg-teal-950/60 border-teal-500/40 text-teal-200"
+                            : "border-transparent hover:bg-slate-800/70 text-slate-300"
                       }`}
                     >
+                      {canDragPlaylists && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) =>
+                            handlePlaylistDragStart(e, pl.id)
+                          }
+                          title="Drag to reorder playlist"
+                          aria-label={`Drag to reorder ${pl.name}`}
+                          className={`pl-1.5 pr-0.5 py-2 shrink-0 touch-none select-none transition-colors ${
+                            isDragging
+                              ? "cursor-grabbing text-teal-300"
+                              : "cursor-grab text-slate-500 hover:text-teal-300"
+                          }`}
+                        >
+                          <GripVertical size={13} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
                           onSelectView("playlist", pl.id);
                           onCloseMobile();
                         }}
-                        className="flex-1 min-w-0 text-left px-3 py-2"
+                        className={`flex-1 min-w-0 text-left py-2 ${
+                          canDragPlaylists ? "px-2" : "px-3"
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate text-xs font-semibold">
@@ -729,7 +874,7 @@ export function PlaylistSidebar({
                           type="button"
                           onClick={() => onQuickPlayPlaylist(pl.id)}
                           title={`Start ${pl.name} rotation`}
-                          className="mr-2 p-1.5 rounded bg-slate-950/80 text-teal-400 hover:bg-teal-600 hover:text-white opacity-75 group-hover:opacity-100 transition-all"
+                          className="mr-2 p-1.5 rounded bg-slate-950/80 text-teal-400 hover:bg-teal-700 hover:text-white opacity-75 group-hover:opacity-100 transition-all"
                         >
                           <Play size={12} fill="currentColor" />
                         </button>
@@ -744,7 +889,7 @@ export function PlaylistSidebar({
           {/* Saved Tag Queries */}
           {savedQueries.length > 0 && (
             <div>
-              <div className="px-2 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-500">
+              <div className="px-2 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">
                 Saved Filters
               </div>
               <div className="space-y-1">
@@ -779,6 +924,22 @@ export function PlaylistSidebar({
           )}
         </div>
 
+        {installPromptAvailable && onPromptInstall && (
+          <div className="sm:hidden p-3 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                onPromptInstall();
+                onCloseMobile();
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded bg-slate-950 hover:bg-slate-800 border border-teal-500/60 text-[11px] text-teal-300 font-bold uppercase"
+            >
+              <Download size={13} />
+              Install App (PWA)
+            </button>
+          </div>
+        )}
+
         {/* Desktop Drag-Resize Handle */}
         <div
           role="separator"
@@ -790,12 +951,21 @@ export function PlaylistSidebar({
           className="hidden lg:flex absolute top-0 bottom-0 -right-1 w-2.5 cursor-col-resize items-center justify-center group/resize z-20"
         >
           <div
-            className={`w-0.5 h-full transition-colors ${
+            className={`w-0.5 h-full transition-colors flex items-center justify-center ${
               dragWidth !== null
                 ? "bg-teal-400"
                 : "bg-transparent group-hover/resize:bg-teal-500/70"
             }`}
-          />
+          >
+            <span
+              aria-hidden="true"
+              className={`w-1 h-8 rounded-full transition-colors ${
+                dragWidth !== null
+                  ? "bg-teal-300"
+                  : "bg-slate-700/70 group-hover/resize:bg-teal-400"
+              }`}
+            />
+          </div>
         </div>
       </aside>
     </>

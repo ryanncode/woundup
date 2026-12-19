@@ -600,7 +600,7 @@ export function getCurrentContextSlots(now = new Date()): {
   } else if (month === 8 || (month === 9 && day <= 15)) {
     season = "haze";
   } else if (month === 9 || month === 10 || (month === 11 && day <= 15)) {
-    season = "dark-academia";
+    season = "autumn";
   } else {
     season = "hearth";
   }

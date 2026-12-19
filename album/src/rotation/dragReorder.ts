@@ -140,3 +140,31 @@ export function findSectionForAlbum(
   }
   return null;
 }
+
+/**
+ * Applies a persisted ID order to playlists (or any keyed items).
+ * Unknown IDs are ignored, duplicates skipped, and newly added items append in existing order.
+ */
+export function applyPlaylistOrder<T extends { id: string }>(
+  items: readonly T[],
+  order?: readonly string[],
+): T[] {
+  if (!order || order.length === 0) return [...items];
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const result: T[] = [];
+  const seen = new Set<string>();
+  for (const id of order) {
+    if (seen.has(id)) continue;
+    const found = byId.get(id);
+    if (found) {
+      seen.add(id);
+      result.push(found);
+    }
+  }
+  for (const item of items) {
+    if (!seen.has(item.id)) {
+      result.push(item);
+    }
+  }
+  return result;
+}

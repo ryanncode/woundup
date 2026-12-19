@@ -1,23 +1,30 @@
 import { create } from "zustand";
 import {
+  DEFAULT_SELECTED_PLAYLIST_ID,
+  buildDefaultLibrary,
+} from "../data/defaultLibrary";
+import {
   clearAllHistoryRecords,
   deleteAlbumRecords,
   deletePlaylistRecord,
   deleteSavedQueryRecord,
   loadFileHandleFromDb,
   loadPersistedState,
+  markDefaultsSeeded,
   putAlbum,
   putPlaybackEvent,
   putPlaylist,
   putSavedQuery,
   replaceLibraryCollections,
   saveFileHandleToDb,
+  savePlaylistOrderToDb,
   saveSettingsToDb,
   saveSyncMetaToDb,
   saveUiStateToDb,
   type PersistedUiState,
   type SyncMetadata,
 } from "../db/indexedDb";
+import { applyPlaylistOrder } from "../rotation/dragReorder";
 import {
   computeAlbumPlaybackStats,
   getOrderedPlaylistSections,
@@ -261,6 +268,7 @@ interface AlbumStoreState {
     id: string,
     options?: { removeOrphanedAlbums?: boolean },
   ) => Promise<void>;
+  reorderPlaylists: (orderedIds: string[]) => Promise<void>;
   addAlbumToPlaylist: (
     playlistId: string,
     albumId: string,
@@ -692,23 +700,54 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         }
       }
 
+      let albums = persisted.albums;
+      let playlists = persisted.playlists;
+      const isFreshEmptyLibrary =
+        !persisted.defaultsSeeded &&
+        albums.length === 0 &&
+        playlists.length === 0 &&
+        persisted.history.length === 0 &&
+        !persisted.syncMeta.linkedFileName;
+
+      if (isFreshEmptyLibrary) {
+        const defaults = buildDefaultLibrary();
+        albums = defaults.albums;
+        playlists = defaults.playlists;
+        await replaceLibraryCollections({
+          albums,
+          playlists,
+          savedQueries: persisted.savedQueries,
+        });
+        await markDefaultsSeeded();
+      } else if (!persisted.defaultsSeeded) {
+        await markDefaultsSeeded();
+      }
+
       const localUi = readLocalUiState();
-      const candidateUi: PersistedUiState = {
-        activeView: localUi?.activeView ?? persisted.uiState?.activeView,
-        selectedPlaylistId:
-          localUi?.selectedPlaylistId !== undefined
-            ? localUi.selectedPlaylistId
-            : persisted.uiState?.selectedPlaylistId,
-      };
-      const restoredNav = resolveRestoredNavigation(
-        candidateUi,
-        persisted.playlists,
-      );
+      const candidateUi: PersistedUiState = isFreshEmptyLibrary
+        ? {
+            activeView: "playlist",
+            selectedPlaylistId: DEFAULT_SELECTED_PLAYLIST_ID,
+          }
+        : {
+            activeView: localUi?.activeView ?? persisted.uiState?.activeView,
+            selectedPlaylistId:
+              localUi?.selectedPlaylistId !== undefined
+                ? localUi.selectedPlaylistId
+                : persisted.uiState?.selectedPlaylistId,
+          };
+      const restoredNav = resolveRestoredNavigation(candidateUi, playlists);
+      if (isFreshEmptyLibrary) {
+        persistUiNavigation(
+          restoredNav.activeView,
+          restoredNav.selectedPlaylistId,
+        );
+      }
 
       set({
         hydrated: true,
-        albums: persisted.albums,
-        playlists: persisted.playlists,
+        albums,
+        playlists,
         savedQueries: persisted.savedQueries,
         history: persisted.history,
         settings: persisted.settings,
@@ -762,13 +801,15 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       createdAt: now,
       updatedAt: now,
     };
-    set((state) => ({
-      playlists: [...state.playlists, playlist],
+    const nextPlaylists = [...get().playlists, playlist];
+    set({
+      playlists: nextPlaylists,
       selectedPlaylistId: playlist.id,
       activeView: "playlist",
-    }));
+    });
     persistUiNavigation("playlist", playlist.id);
     await putPlaylist(playlist);
+    await savePlaylistOrderToDb(nextPlaylists.map((p) => p.id));
     scheduleAutoDiskSync(get, "library");
     return playlist;
   },
@@ -913,10 +954,20 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     persistUiNavigation(nextView, nextSelected);
 
     await deletePlaylistRecord(id);
+    await savePlaylistOrderToDb(remainingPlaylists.map((p) => p.id));
     if (removedAlbumIds.length > 0) {
       await deleteAlbumRecords(removedAlbumIds);
     }
     scheduleAutoDiskSync(get, "library");
+  },
+
+  reorderPlaylists: async (orderedIds) => {
+    const current = get().playlists;
+    const nextPlaylists = applyPlaylistOrder(current, orderedIds);
+    const changed = nextPlaylists.some((pl, idx) => pl.id !== current[idx]?.id);
+    if (!changed) return;
+    set({ playlists: nextPlaylists });
+    await savePlaylistOrderToDb(nextPlaylists.map((p) => p.id));
   },
 
   addAlbumToPlaylist: async (playlistId, albumId, position = "bottom") => {
@@ -2100,6 +2151,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       savedQueries: merged.savedQueries,
       history: includeIncomingHistory ? merged.history : undefined,
     });
+    await savePlaylistOrderToDb(merged.playlists.map((p) => p.id));
 
     scheduleAutoDiskSync(get, "library");
     return merged.summary;

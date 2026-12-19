@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { applyPlaylistOrder } from "../rotation/dragReorder";
 import {
   AlbumRecord,
   AlbumSettings,
@@ -6,6 +7,7 @@ import {
   GenrePlaylist,
   PlaybackEvent,
   SavedTagQuery,
+  normalizeSeasonSlot,
 } from "../types/schema";
 
 export interface SyncMetadata {
@@ -95,6 +97,8 @@ export interface PersistedAlbumState {
   settings: AlbumSettings;
   syncMeta: SyncMetadata;
   uiState?: PersistedUiState;
+  defaultsSeeded?: boolean;
+  playlistOrder?: string[];
 }
 
 export async function loadPersistedState(): Promise<PersistedAlbumState> {
@@ -107,6 +111,8 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     settingsEntry,
     syncMetaEntry,
     uiStateEntry,
+    defaultsSeededEntry,
+    playlistOrderEntry,
   ] = await Promise.all([
     db.getAll("albums"),
     db.getAll("playlists"),
@@ -115,6 +121,8 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     db.get("meta", "settings"),
     db.get("meta", "syncMeta"),
     db.get("meta", "uiState"),
+    db.get("meta", "defaultsSeeded"),
+    db.get("meta", "playlistOrder"),
   ]);
 
   const settings: AlbumSettings = {
@@ -127,9 +135,22 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
 
   const uiState = uiStateEntry?.value as PersistedUiState | undefined;
 
+  const normalizedPlaylists: GenrePlaylist[] = playlists.map((pl) => {
+    const rawSeason = pl.season as string | undefined;
+    if (!rawSeason) return pl;
+    const mapped = normalizeSeasonSlot(rawSeason);
+    return mapped === pl.season ? pl : { ...pl, season: mapped };
+  });
+
+  const playlistOrder = Array.isArray(playlistOrderEntry?.value)
+    ? playlistOrderEntry.value.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0,
+      )
+    : undefined;
+
   return {
     albums,
-    playlists,
+    playlists: applyPlaylistOrder(normalizedPlaylists, playlistOrder),
     savedQueries,
     history: history.sort(
       (a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt),
@@ -137,6 +158,8 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     settings,
     syncMeta,
     uiState,
+    defaultsSeeded: Boolean(defaultsSeededEntry?.value),
+    playlistOrder,
   };
 }
 
@@ -241,6 +264,16 @@ export async function saveUiStateToDb(
 ): Promise<void> {
   const db = await getDb();
   await db.put("meta", { key: "uiState", value: uiState });
+}
+
+export async function markDefaultsSeeded(): Promise<void> {
+  const db = await getDb();
+  await db.put("meta", { key: "defaultsSeeded", value: true });
+}
+
+export async function savePlaylistOrderToDb(order: string[]): Promise<void> {
+  const db = await getDb();
+  await db.put("meta", { key: "playlistOrder", value: order });
 }
 
 export async function saveFileHandleToDb(

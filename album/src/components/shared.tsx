@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Disc3 } from "lucide-react";
 import {
   sanitizeCoverUrl,
@@ -26,7 +26,7 @@ export const ROTATION_MODE_META: Record<
   },
   "energy-arc": {
     short: "ARC",
-    label: "Energy Arc (Warm-Up -> Peak -> Cool)",
+    label: "Energy Arc (Warm-Up → Peak → Cool)",
     hint: "Climbs from openers toward peak energy and winds back down cleanly.",
   },
   "energy-ramp": {
@@ -87,7 +87,7 @@ export const SEASON_LABELS: Record<SeasonSlot, string> = {
   thaw: "Thaw & Bloom (Mar–May)",
   "open-road": "Open Road (May–Jul)",
   haze: "Haze (Aug–Sep)",
-  "dark-academia": "Autumn (Sep–Nov)",
+  autumn: "Autumn (Sep–Nov)",
   hearth: "The Hearth (Nov–Dec)",
 };
 
@@ -143,6 +143,19 @@ export const EXTERNAL_PLATFORM_META: Record<
     placeholder: "https://soundcloud.com/artist/sets/album",
   },
 };
+
+export function useEscapeKey(active: boolean, onEscape: () => void) {
+  useEffect(() => {
+    if (!active) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onEscape();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [active, onEscape]);
+}
 
 export function formatDuration(seconds?: number): string {
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return "--:--";

@@ -36,7 +36,7 @@ export type SeasonSlot =
   | "thaw"
   | "open-road"
   | "haze"
-  | "dark-academia"
+  | "autumn"
   | "hearth";
 
 export type ViewMode = "grid" | "list";
@@ -208,9 +208,20 @@ const VALID_SEASONS: ReadonlySet<string> = new Set([
   "thaw",
   "open-road",
   "haze",
-  "dark-academia",
+  "autumn",
   "hearth",
 ]);
+
+const LEGACY_SEASON_ALIASES: Readonly<Record<string, SeasonSlot>> = {
+  "dark-academia": "autumn",
+};
+
+export function normalizeSeasonSlot(raw?: string | null): SeasonSlot | undefined {
+  if (!raw) return undefined;
+  const key = raw.trim().toLowerCase();
+  if (VALID_SEASONS.has(key)) return key as SeasonSlot;
+  return LEGACY_SEASON_ALIASES[key];
+}
 
 const VALID_LINK_STATUSES: ReadonlySet<string> = new Set([
   "ok",
@@ -884,11 +895,7 @@ export function normalizePlaylistRecord(
       ? (rawTimeSlot as TimeSlot)
       : undefined;
 
-  const rawSeason = asOptionalString(raw.season);
-  const season =
-    rawSeason && VALID_SEASONS.has(rawSeason)
-      ? (rawSeason as SeasonSlot)
-      : undefined;
+  const season = normalizeSeasonSlot(asOptionalString(raw.season));
 
   let referenceLinks: ReferenceLink[] | undefined;
   if (Array.isArray(raw.referenceLinks)) {

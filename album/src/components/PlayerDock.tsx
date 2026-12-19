@@ -677,7 +677,7 @@ export function PlayerDock({
           <button
             type="button"
             onClick={onQuickStartContext}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-white text-xs font-bold uppercase tracking-wider shrink-0"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-white text-xs font-bold uppercase tracking-wider shrink-0"
           >
             <Play size={13} fill="currentColor" />
             {selectedPlaylist
@@ -799,7 +799,7 @@ export function PlayerDock({
           type="button"
           onClick={handleTogglePlay}
           title={isPlaying ? "Pause" : "Play"}
-          className="px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-white font-bold flex items-center gap-1.5 text-xs"
+          className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-white font-bold flex items-center gap-1.5 text-xs"
         >
           {isPlaying ? (
             <Pause size={15} fill="currentColor" />

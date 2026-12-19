@@ -105,13 +105,13 @@ export function HistoryView({
       {/* Summary Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
-          <div className="text-[10px] text-slate-500 uppercase">Sessions</div>
+          <div className="text-[10px] text-slate-400 uppercase">Sessions</div>
           <div className="text-2xl font-black text-slate-100 mt-1">
             {summary.sessions}
           </div>
         </div>
         <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
-          <div className="text-[10px] text-slate-500 uppercase">
+          <div className="text-[10px] text-slate-400 uppercase">
             Completed Albums
           </div>
           <div className="text-2xl font-black text-teal-400 mt-1">
@@ -119,7 +119,7 @@ export function HistoryView({
           </div>
         </div>
         <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
-          <div className="text-[10px] text-slate-500 uppercase">
+          <div className="text-[10px] text-slate-400 uppercase">
             Unique Albums
           </div>
           <div className="text-2xl font-black text-slate-100 mt-1">
@@ -127,7 +127,7 @@ export function HistoryView({
           </div>
         </div>
         <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
-          <div className="text-[10px] text-slate-500 uppercase">
+          <div className="text-[10px] text-slate-400 uppercase">
             Listening Time
           </div>
           <div className="text-2xl font-black text-slate-100 mt-1">
@@ -138,7 +138,7 @@ export function HistoryView({
 
       {/* History Rows */}
       {history.length === 0 ? (
-        <div className="bg-slate-900/60 border border-dashed border-slate-800 rounded p-8 text-center text-xs text-slate-500">
+        <div className="bg-slate-900/60 border border-dashed border-slate-800 rounded p-8 text-center text-xs text-slate-400">
           No playback sessions logged yet. Start playing any album or playlist
           rotation to track listening history locally.
         </div>
@@ -185,7 +185,7 @@ export function HistoryView({
                   <button
                     type="button"
                     onClick={() => onPlayAlbum(album.id, ev.playlistId ?? null)}
-                    className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-950 hover:bg-teal-600 border border-slate-700 hover:border-teal-400 text-xs text-slate-200 hover:text-white transition-colors shrink-0"
+                    className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-950 hover:bg-teal-700 border border-slate-700 hover:border-teal-400 text-xs text-slate-200 hover:text-white transition-colors shrink-0"
                   >
                     <Play size={12} fill="currentColor" />
                     Play

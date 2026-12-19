@@ -40,20 +40,32 @@ export function Footer() {
           </div>
         </div>
         
-        <div className="pt-8 border-t-2 border-slate-800 flex flex-col md:flex-row justify-between items-center text-slate-500 text-xs">
+        <div className="pt-8 border-t-2 border-slate-800 flex flex-col md:flex-row justify-between items-center text-slate-400 text-xs">
           <p className="mb-4 md:mb-0 uppercase tracking-wider font-bold">
             &copy; {new Date().getFullYear()} Wound Up Here. All rights reserved.
           </p>
           <div className="flex gap-4">
-            <a href="#" className="text-slate-500 hover:text-slate-300 transition-colors">
+            <Link
+              href="/about#contact"
+              aria-label="Contact Wound Up Here"
+              className="text-slate-400 hover:text-slate-200 transition-colors"
+            >
               <Mail size={18} />
-            </a>
-            <a href="#" className="text-slate-500 hover:text-slate-300 transition-colors">
+            </Link>
+            <Link
+              href="/features"
+              aria-label="Wound Up Platform Features"
+              className="text-slate-400 hover:text-slate-200 transition-colors"
+            >
               <Link2 size={18} />
-            </a>
-            <a href="#" className="text-slate-500 hover:text-slate-300 transition-colors">
+            </Link>
+            <Link
+              href="/album"
+              aria-label="Album Rotation PWA"
+              className="text-slate-400 hover:text-slate-200 transition-colors"
+            >
               <Disc size={18} />
-            </a>
+            </Link>
           </div>
         </div>
       </div>

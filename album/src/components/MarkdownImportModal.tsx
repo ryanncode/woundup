@@ -39,7 +39,7 @@ import {
   buildYouTubeSearchUrls,
   parseYouTubeInput,
 } from "../youtube/urlParser";
-import { SEASON_LABELS, TIME_SLOT_LABELS } from "./shared";
+import { SEASON_LABELS, TIME_SLOT_LABELS, useEscapeKey } from "./shared";
 
 interface MarkdownImportModalProps {
   open: boolean;
@@ -86,6 +86,8 @@ export function MarkdownImportModal({
       unlinkedItems: selectedItems - linkedItems,
     };
   }, [stagedPlaylists]);
+
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 
@@ -229,12 +231,20 @@ export function MarkdownImportModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-3 sm:p-5 font-mono">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="markdown-import-modal-title"
+      className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-3 sm:p-5 font-mono"
+    >
       <div className="w-full max-w-5xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[92vh] flex flex-col">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
+            <h2
+              id="markdown-import-modal-title"
+              className="text-base font-black uppercase tracking-wider text-slate-100"
+            >
               Import Markdown Playlists (.playlist.md)
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
@@ -245,6 +255,7 @@ export function MarkdownImportModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-1 text-slate-400 hover:text-white"
           >
             <X size={18} />
@@ -253,7 +264,7 @@ export function MarkdownImportModal({
 
         {/* Input Source Toolbar */}
         <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center gap-2 text-xs">
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400 cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400 cursor-pointer">
             <Upload size={13} />
             Select .md Files
             <input
@@ -281,7 +292,7 @@ export function MarkdownImportModal({
           <button
             type="button"
             onClick={() => setPasteMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-bold uppercase"
           >
             <FileText size={13} />
             {pasteMode ? "Back to Staging" : "Paste Raw Markdown"}
@@ -350,7 +361,7 @@ export function MarkdownImportModal({
                     type="button"
                     disabled={!pasteText.trim()}
                     onClick={handleParsePasted}
-                    className="px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                    className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
                   >
                     Parse Markdown
                   </button>
@@ -851,7 +862,7 @@ export function MarkdownImportModal({
               type="button"
               disabled={stagedPlaylists.length === 0 || importing}
               onClick={handleCommitImport}
-              className="px-5 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+              className="px-5 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
             >
               {importing
                 ? "Importing..."

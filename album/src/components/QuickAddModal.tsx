@@ -26,7 +26,7 @@ import {
   buildYouTubeSearchUrls,
   parseYouTubeInput,
 } from "../youtube/urlParser";
-import { EXTERNAL_PLATFORM_META } from "./shared";
+import { EXTERNAL_PLATFORM_META, useEscapeKey } from "./shared";
 
 interface QuickAddModalProps {
   open: boolean;
@@ -145,10 +145,15 @@ export function QuickAddModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  useEscapeKey(open, onClose);
+
   if (!open) return null;
 
   const parsedUrl = parseYouTubeInput(urlInput);
   const parsedSc = !parsedUrl ? parseSoundCloudInput(urlInput) : null;
+  const hasAnyExtLinks = EXTERNAL_PLATFORM_KEYS.some((k) =>
+    extLinks[k].trim(),
+  );
   const searchLinks = buildYouTubeSearchUrls(
     artist.trim(),
     title.trim() || "album",
@@ -288,15 +293,24 @@ export function QuickAddModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="quick-add-modal-title"
+      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono"
+    >
       <div className="w-full max-w-xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
-            {editingAlbum ? "Edit Album" : "Add Album / Stream Link"}
+        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <h2
+            id="quick-add-modal-title"
+            className="text-base font-black uppercase tracking-wider text-slate-100"
+          >
+            {editingAlbum ? "Edit Album" : "Add Album"}
           </h2>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-1 text-slate-400 hover:text-white"
           >
             <X size={18} />
@@ -304,44 +318,15 @@ export function QuickAddModal({
         </div>
 
         <form
+          id="quick-add-form"
           onSubmit={handleSubmit}
-          className="p-5 overflow-y-auto space-y-4 text-xs"
+          className="p-5 overflow-y-auto space-y-4 text-xs flex-1"
         >
-          {/* Title & Artist */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                Album / Mix Title *
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                required
-                placeholder="e.g. Substrata"
-                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                Artist
-              </label>
-              <input
-                type="text"
-                value={artist}
-                onChange={(e) => setArtist(e.target.value)}
-                placeholder="e.g. Biosphere"
-                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Search Links + YouTube / SoundCloud URL Input */}
+          {/* URL-First: YouTube / SoundCloud URL + Auto-Lookup */}
           <div className="p-3 rounded bg-slate-950/70 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                YouTube / YT Music / SoundCloud URL (optional)
+                Stream URL (YouTube / SoundCloud, optional)
               </label>
               <div className="flex items-center gap-1.5 text-[10px]">
                 <a
@@ -368,8 +353,8 @@ export function QuickAddModal({
                 type="text"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Paste YouTube/YT Music URL, OLAK5uy_ ID, or SoundCloud track/set URL"
-                className="flex-1 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 placeholder-slate-600 focus:outline-none"
+                placeholder="Paste YouTube, YT Music, or SoundCloud URL..."
+                className="flex-1 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 placeholder-slate-500 focus:outline-none"
               />
               <button
                 type="button"
@@ -407,12 +392,45 @@ export function QuickAddModal({
             )}
           </div>
 
-          {/* Alternate Mobile App Links */}
-          <div className="p-3 rounded bg-slate-950/50 border border-slate-800 space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-              Alternate App Links (optional)
+          {/* Title & Artist */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                Album / Mix Title *
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                required
+                placeholder="e.g. Substrata"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+              />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                Artist
+              </label>
+              <input
+                type="text"
+                value={artist}
+                onChange={(e) => setArtist(e.target.value)}
+                placeholder="e.g. Biosphere"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Alternate Mobile App Links (collapsible for cleaner default form) */}
+          <details
+            open={hasAnyExtLinks}
+            className="p-3 rounded bg-slate-950/50 border border-slate-800"
+          >
+            <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-wider text-slate-300 select-none">
+              Alternate App Links (optional)
+            </summary>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2.5">
               {EXTERNAL_PLATFORM_KEYS.map((key) => {
                 const meta = EXTERNAL_PLATFORM_META[key];
                 return (
@@ -429,14 +447,14 @@ export function QuickAddModal({
                           [key]: e.target.value,
                         }))
                       }
-                      placeholder={meta.placeholder}
-                      className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 placeholder-slate-600 focus:outline-none"
+                      placeholder={`Paste ${meta.label} URL...`}
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 placeholder-slate-500 focus:outline-none"
                     />
                   </div>
                 );
               })}
             </div>
-          </div>
+          </details>
 
           {statusMessage && (
             <div className="px-3 py-2 rounded bg-slate-950 border border-teal-800/60 text-[11px] text-teal-300">
@@ -733,60 +751,62 @@ export function QuickAddModal({
             </div>
           )}
 
-          {/* Footer Actions */}
-          <div className="pt-3 border-t border-slate-800 flex items-center justify-between gap-3">
-            {editingAlbum && onDelete ? (
-              confirmDelete ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await onDelete(editingAlbum.id);
-                      onClose();
-                    }}
-                    className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
-                  >
-                    Confirm Delete
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="px-2 py-1.5 text-slate-400 hover:text-white"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
+        </form>
+
+        {/* Sticky Footer Actions */}
+        <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-900 shrink-0 rounded-b flex items-center justify-between gap-3 text-xs">
+          {editingAlbum && onDelete ? (
+            confirmDelete ? (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1.5 text-rose-400 hover:text-rose-300"
+                  onClick={async () => {
+                    await onDelete(editingAlbum.id);
+                    onClose();
+                  }}
+                  className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase"
                 >
-                  <Trash2 size={13} />
-                  Delete Album
+                  Confirm Delete
                 </button>
-              )
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-2 py-1.5 text-slate-400 hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
             ) : (
-              <span />
-            )}
-
-            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
-                className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1.5 text-rose-400 hover:text-rose-300"
               >
-                Cancel
+                <Trash2 size={13} />
+                Delete Album
               </button>
-              <button
-                type="submit"
-                className="px-5 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
-              >
-                {editingAlbum ? "Save Changes" : "Add Album"}
-              </button>
-            </div>
+            )
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold uppercase"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="quick-add-form"
+              className="px-5 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-500"
+            >
+              {editingAlbum ? "Save Changes" : "Add Album"}
+            </button>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );

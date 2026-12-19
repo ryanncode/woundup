@@ -161,7 +161,7 @@ function InlineUrlLinker({
           type="submit"
           disabled={!urlDraft.trim() || saving}
           title="Attach YouTube or SoundCloud URL"
-          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-[10px] font-bold uppercase shrink-0"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-[10px] font-bold uppercase shrink-0"
         >
           <Check size={11} />
           Link
@@ -788,7 +788,7 @@ export function AlbumCard({
                   </span>
                 )}
               {isCurrent && (
-                <span className="px-1.5 py-px rounded bg-teal-600 text-[9px] font-bold uppercase tracking-wider text-white shrink-0">
+                <span className="px-1.5 py-px rounded bg-teal-700 text-[9px] font-bold uppercase tracking-wider text-white shrink-0">
                   {isPlaying ? "Playing" : "Loaded"}
                 </span>
               )}
@@ -994,7 +994,7 @@ export function AlbumCard({
             className={`absolute bottom-2 right-2 w-10 h-10 rounded-full flex items-center justify-center border shadow-lg transition-all ${
               isCurrent
                 ? "bg-teal-500 border-teal-300 text-slate-950 opacity-100"
-                : "bg-teal-600/95 border-teal-400 text-white opacity-90 group-hover:opacity-100 group-hover:scale-105"
+                : "bg-teal-700/95 border-teal-400 text-white opacity-90 group-hover:opacity-100 group-hover:scale-105"
             }`}
             title={`Play ${album.title}`}
           >

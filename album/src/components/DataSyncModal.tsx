@@ -36,6 +36,7 @@ import type {
   PlaybackEvent,
   SavedTagQuery,
 } from "../types/schema";
+import { useEscapeKey } from "./shared";
 
 export type SyncModalTab = "disk" | "import" | "export" | "settings";
 
@@ -105,6 +106,8 @@ export function DataSyncModal({
   );
   const [confirmClean, setConfirmClean] = useState(false);
   const orphanedAlbums = getOrphanedAlbums(albums, playlists);
+
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 
@@ -205,16 +208,25 @@ export function DataSyncModal({
   );
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="data-sync-modal-title"
+      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono"
+    >
       <div className="w-full max-w-2xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
         <div className="px-5 pt-4 border-b border-slate-800">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
+            <h2
+              id="data-sync-modal-title"
+              className="text-base font-black uppercase tracking-wider text-slate-100"
+            >
               Local Data, Sync &amp; Settings
             </h2>
             <button
               type="button"
               onClick={onClose}
+              aria-label="Close"
               className="p-1 text-slate-400 hover:text-white"
             >
               <X size={18} />
@@ -303,7 +315,7 @@ export function DataSyncModal({
                             setStatusMsg("Loaded external edits from disk.");
                           })
                         }
-                        className="px-3 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase shrink-0"
+                        className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase shrink-0"
                       >
                         Load Disk Edits
                       </button>
@@ -332,7 +344,7 @@ export function DataSyncModal({
                           setStatusMsg("Saved current library to disk file.");
                         })
                       }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold border border-teal-400"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold border border-teal-400"
                     >
                       Save to Disk Now
                     </button>
@@ -426,7 +438,7 @@ export function DataSyncModal({
                     onClose();
                     onOpenMarkdownImport();
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400"
                 >
                   <FileText size={13} />
                   Open .md Importer
@@ -441,7 +453,7 @@ export function DataSyncModal({
                   </p>
                   <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer">
                     <Upload size={13} />
-                    Load File
+                    LOAD FILE
                     <input
                       type="file"
                       accept=".yaml,.yml,.json"
@@ -496,7 +508,7 @@ export function DataSyncModal({
                     type="button"
                     disabled={!importText.trim()}
                     onClick={handleApplyImport}
-                    className="px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                    className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
                   >
                     Apply Import
                   </button>
@@ -520,7 +532,7 @@ export function DataSyncModal({
                 <button
                   type="button"
                   onClick={() => runAction(handleCopyAiContext)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400"
                 >
                   {copiedAi ? <Check size={14} /> : <Copy size={14} />}
                   {copiedAi ? "Copied Markdown Context!" : "Copy AI Context"}
@@ -627,7 +639,7 @@ export function DataSyncModal({
 
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400"
                 >
                   <Settings size={13} />
                   Save Settings
@@ -639,9 +651,11 @@ export function DataSyncModal({
                   Library Maintenance
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  {orphanedAlbums.length > 0
-                    ? `${orphanedAlbums.length} album${orphanedAlbums.length === 1 ? "" : "s"} in your catalog ${orphanedAlbums.length === 1 ? "is" : "are"} not included in any active playlist.`
-                    : "All albums in your library belong to at least one active playlist."}
+                  {albums.length === 0
+                    ? "No albums in your library yet."
+                    : orphanedAlbums.length > 0
+                      ? `${orphanedAlbums.length} album${orphanedAlbums.length === 1 ? "" : "s"} in your catalog ${orphanedAlbums.length === 1 ? "is" : "are"} not included in any active playlist.`
+                      : "All albums in your library belong to at least one active playlist."}
                 </p>
                 {confirmClean && orphanedAlbums.length > 0 ? (
                   <div className="p-3 rounded bg-rose-950/35 border border-rose-700/60 flex flex-wrap items-center justify-between gap-2">

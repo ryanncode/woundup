@@ -352,4 +352,20 @@ playlists:
     ]);
     expect(merged.playlists[1]).toEqual(otherPl);
   });
+
+  it("aliases legacy season key dark-academia to autumn on normalize", () => {
+    const { document, warnings } = validateAndNormalizeLibrary({
+      version: 1,
+      albums: [],
+      playlists: [
+        {
+          name: "Legacy Autumn",
+          season: "dark-academia",
+          albumIds: [],
+        },
+      ],
+    });
+    expect(warnings).toEqual([]);
+    expect(document.playlists[0].season).toBe("autumn");
+  });
 });

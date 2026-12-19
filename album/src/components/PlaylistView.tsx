@@ -826,52 +826,53 @@ export function PlaylistView({
 
   // Empty Library Onboarding
   if (albums.length === 0 && activeView !== "playlist") {
+    const isRediscover = activeView === "dusty";
     return (
-      <div className="max-w-2xl mx-auto my-12 bg-slate-900 border-2 border-slate-800 rounded p-8 text-center font-mono space-y-5">
-        <div className="w-12 h-12 mx-auto rounded bg-teal-950 border border-teal-500/60 flex items-center justify-center text-teal-400">
-          <Disc3 size={24} />
+      <div className="max-w-xl mx-auto my-8 sm:my-14 bg-slate-900 border-2 border-slate-800 rounded p-6 sm:p-8 text-center font-mono space-y-5">
+        <div className="flex justify-center text-teal-400/80">
+          {isRediscover ? <Clock size={28} /> : <Disc3 size={28} />}
         </div>
         <div>
-          <h2 className="text-xl font-black uppercase text-slate-100">
-            Your Local Album Library Is Empty
-          </h2>
-          <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-            Import your existing <code>.playlist.md</code> notes directly,
-            create playlists, or paste YouTube Music{" "}
-            <code className="text-teal-400">OLAK5uy_</code> album links.
-            Everything stays local in IndexedDB with optional YAML/JSON disk
-            sync.
+          <h1 className="text-xl font-black uppercase text-slate-100">
+            {isRediscover
+              ? "Nothing Ready to Rediscover Yet"
+              : "Start Your Album Rotation"}
+          </h1>
+          <p className="text-xs text-slate-400 mt-2 leading-relaxed max-w-md mx-auto">
+            {isRediscover
+              ? `Once you add and listen to albums, anything untouched for ${dustyThresholdDays} days will surface here automatically. Adjust that window anytime in Settings.`
+              : "Save YouTube and SoundCloud albums with optional Spotify, Apple Music, or Bandcamp links, organize them into mood playlists, and keep track of what to spin next — all stored privately on your device."}
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-          <button
-            type="button"
-            onClick={onOpenMarkdownImport}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase tracking-wider border border-teal-400"
-          >
-            <FileText size={14} />
-            Import .md Playlists
-          </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-md mx-auto pt-2">
           <button
             type="button"
             onClick={onOpenQuickAdd}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold uppercase tracking-wider border border-slate-700"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold uppercase tracking-wider border border-teal-500"
           >
             <Plus size={14} />
-            Add YouTube Album
+            Add Album
           </button>
           <button
             type="button"
             onClick={onOpenNewPlaylist}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold uppercase tracking-wider border border-slate-700"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold uppercase tracking-wider border border-slate-700"
           >
             <Plus size={14} />
             Create Playlist
           </button>
           <button
             type="button"
+            onClick={onOpenMarkdownImport}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-slate-950 hover:bg-slate-800 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
+          >
+            <FileText size={14} />
+            Import .md
+          </button>
+          <button
+            type="button"
             onClick={onOpenImport}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-slate-950 hover:bg-slate-800 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-slate-950 hover:bg-slate-800 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
           >
             <Upload size={14} />
             Import YAML / JSON
@@ -1164,7 +1165,7 @@ export function PlaylistView({
                   )
                 }
                 title={`Applies ${ROTATION_MODE_META[playlist.rotationMode].label} strictly to the ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently displayed`}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400 shadow-sm"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400 shadow-sm"
               >
                 <Play size={14} fill="currentColor" />
                 {effectiveSelectedSection !== null
@@ -1883,7 +1884,7 @@ export function PlaylistView({
                     activeView === "dusty" ? "dusty-first" : "shuffle",
                   )
                 }
-                className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400"
               >
                 <Play size={14} fill="currentColor" />
                 Rotate Playable ({playableCount})
@@ -2109,7 +2110,7 @@ export function PlaylistView({
                     }
                     title={`Play ${playableCount} playable album${playableCount === 1 ? "" : "s"} in ${selectedSectionLabel} (${ROTATION_MODE_META[playlist.rotationMode].label})`}
                     aria-label={`Play ${selectedSectionLabel}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-[11px] font-bold uppercase text-white disabled:opacity-35 disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-[11px] font-bold uppercase text-white disabled:opacity-35 disabled:cursor-not-allowed"
                   >
                     <Play size={11} fill="currentColor" />
                     Play
@@ -2186,7 +2187,7 @@ export function PlaylistView({
               <button
                 type="button"
                 onClick={resetPlaylistAlbumFilters}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold uppercase"
               >
                 <RotateCcw size={13} />
                 Clear Filters
@@ -2203,7 +2204,7 @@ export function PlaylistView({
             <button
               type="button"
               onClick={() => setSelectedSection(null)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold uppercase"
             >
               <ArrowLeft size={13} />
               Show Full Playlist ({playlistRawAlbums.length})
@@ -2212,7 +2213,7 @@ export function PlaylistView({
             <button
               type="button"
               onClick={returnToFullPlaylist}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold uppercase"
             >
               <RotateCcw size={13} />
               Show Full Playlist ({playlistRawAlbums.length})
@@ -2223,7 +2224,7 @@ export function PlaylistView({
               <button
                 type="button"
                 onClick={onOpenQuickAdd}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold uppercase"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold uppercase"
               >
                 <Plus size={13} />
                 Add YouTube Album
@@ -2351,7 +2352,7 @@ export function PlaylistView({
                           }
                           title={`Play ${section.items.filter((a) => isAlbumPlayable(a)).length} playable album${section.items.filter((a) => isAlbumPlayable(a)).length === 1 ? "" : "s"} in ${section.label} (${ROTATION_MODE_META[playlist.rotationMode].label})`}
                           aria-label={`Play ${section.label}`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 border border-teal-400 text-[10px] font-bold uppercase text-white disabled:opacity-30 disabled:cursor-not-allowed"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-[10px] font-bold uppercase text-white disabled:opacity-30 disabled:cursor-not-allowed"
                         >
                           <Play size={10} fill="currentColor" />
                           Play

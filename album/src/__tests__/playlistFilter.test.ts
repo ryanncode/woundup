@@ -78,7 +78,7 @@ const playlists: GenrePlaylist[] = [
     rotationMode: "dusty-first",
     albumIds: ["pending:gast--unlinked"],
     timeSlot: "twilight",
-    season: "dark-academia",
+    season: "autumn",
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
   },
@@ -111,7 +111,7 @@ describe("sidebar playlist dynamic filtering", () => {
 
     expect(
       filterPlaylists(playlists, albums, {
-        seasons: ["dark-academia"],
+        seasons: ["autumn"],
       }).map((p) => p.id),
     ).toEqual(["pl_night"]);
 

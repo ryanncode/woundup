@@ -41,6 +41,7 @@ import {
   ROTATION_MODE_META,
   SEASON_LABELS,
   TIME_SLOT_LABELS,
+  useEscapeKey,
 } from "./shared";
 
 interface PlaylistModalProps {
@@ -160,6 +161,8 @@ export function PlaylistModal({
     );
     return initialSections.filter((s) => !keptOrig.has(s)).length;
   }, [editingPlaylist, initialSections, sectionDrafts]);
+
+  useEscapeKey(open, onClose);
 
   if (!open) return null;
 
@@ -424,11 +427,19 @@ export function PlaylistModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="playlist-modal-title"
+      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono"
+    >
       <div className="w-full max-w-5xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
         <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 flex-wrap">
-            <h2 className="text-base font-black uppercase tracking-wider text-slate-100">
+            <h2
+              id="playlist-modal-title"
+              className="text-base font-black uppercase tracking-wider text-slate-100"
+            >
               {editingPlaylist ? "Edit Playlist" : "New Playlist"}
             </h2>
             {editingPlaylist && onImportPlaylistDocument && (
@@ -462,6 +473,7 @@ export function PlaylistModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-1 text-slate-400 hover:text-white"
           >
             <X size={18} />
@@ -520,7 +532,7 @@ export function PlaylistModal({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-bold uppercase"
                   >
                     <Upload size={12} />
-                    Load File
+                    LOAD FILE
                   </button>
                   <input
                     ref={fileInputRef}
@@ -630,7 +642,7 @@ export function PlaylistModal({
                   type="button"
                   disabled={!dataText.trim() || applyingImport}
                   onClick={() => void handleApplyImport()}
-                  className="px-5 py-2 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                  className="px-5 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
                 >
                   {applyingImport
                     ? "Applying..."
@@ -769,7 +781,7 @@ export function PlaylistModal({
                     type="button"
                     onClick={handleAddSection}
                     disabled={!newSectionInput.trim()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-bold uppercase text-[10px] border border-teal-400 shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase text-[10px] border border-teal-400 shrink-0"
                   >
                     <Plus size={12} />
                     Add
@@ -866,6 +878,7 @@ export function PlaylistModal({
                       <button
                         key={m}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setRotationMode(m)}
                         className={`text-left p-2 rounded border transition-colors ${
                           active
@@ -998,7 +1011,7 @@ export function PlaylistModal({
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded bg-teal-600 hover:bg-teal-500 text-white font-bold uppercase border border-teal-400"
+                    className="px-5 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400"
                   >
                     {editingPlaylist ? "Save Playlist" : "Create Playlist"}
                   </button>

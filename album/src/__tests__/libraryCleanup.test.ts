@@ -10,6 +10,7 @@ const dbMocks = vi.hoisted(() => ({
   deleteAlbumRecords: vi.fn(async () => {}),
   deleteAlbumRecord: vi.fn(async () => {}),
   putPlaylist: vi.fn(async () => {}),
+  savePlaylistOrderToDb: vi.fn(async () => {}),
 }));
 
 vi.mock("../db/indexedDb", async () => {
@@ -22,6 +23,7 @@ vi.mock("../db/indexedDb", async () => {
     deleteAlbumRecords: dbMocks.deleteAlbumRecords,
     deleteAlbumRecord: dbMocks.deleteAlbumRecord,
     putPlaylist: dbMocks.putPlaylist,
+    savePlaylistOrderToDb: dbMocks.savePlaylistOrderToDb,
   };
 });
 

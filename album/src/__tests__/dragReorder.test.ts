@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyPlaylistOrder,
   findSectionForAlbum,
   stepLiveCrossSectionReorder,
   stepLiveReorder,
@@ -140,5 +141,29 @@ describe("stepLiveCrossSectionReorder", () => {
       { key: "__back_catalogue__", albumIds: [] },
     ]);
     expect(findSectionForAlbum(clampedTop.groups, "a2")).toBe("Opening");
+  });
+});
+
+describe("applyPlaylistOrder", () => {
+  it("applies custom order, skips unknown/duplicate IDs, and appends new items", () => {
+    const items = [
+      { id: "pl_1", name: "One" },
+      { id: "pl_2", name: "Two" },
+      { id: "pl_3", name: "Three" },
+      { id: "pl_4", name: "Four" },
+    ];
+
+    expect(
+      applyPlaylistOrder(items, ["pl_3", "missing", "pl_1", "pl_3"]).map(
+        (p) => p.id,
+      ),
+    ).toEqual(["pl_3", "pl_1", "pl_2", "pl_4"]);
+
+    expect(applyPlaylistOrder(items, undefined).map((p) => p.id)).toEqual([
+      "pl_1",
+      "pl_2",
+      "pl_3",
+      "pl_4",
+    ]);
   });
 });
