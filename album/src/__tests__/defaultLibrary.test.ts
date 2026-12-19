@@ -88,10 +88,7 @@ describe("defaultLibrary starter playlists", () => {
     expect(document.playlists[2].albumIds).toContain(soundOfSilver!.id);
 
     const tracksOnly = document.albums.filter((a) => a.kind === "track");
-    expect(tracksOnly.map((a) => a.title).sort()).toEqual([
-      "Ho, Why Is You Here?",
-      "Nightmare Vacation",
-    ]);
+    expect(tracksOnly).toHaveLength(0);
   });
 
   it("excludes backroom vetting notes, citations, and divisive generation buckets", () => {

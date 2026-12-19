@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  MIN_SUBSTANTIVE_PLAY_SECONDS,
   computeAlbumPlaybackStats,
   filterAlbums,
+  isSubstantivePlaybackEvent,
 } from "../rotation/filter";
 import {
   buildRotationQueue,
@@ -358,5 +360,92 @@ describe("tag filtering & dusty rotation scheduler", () => {
       },
     );
     expect(drift90).toEqual(["d0", "d2"]);
+  });
+
+  it("ignores brief incomplete skips for cooldown and freshness while keeping resume bookmarks", () => {
+    const briefAlbum = makeAlbum("yt:brief", "Brief Skip", []);
+    const realAlbum = makeAlbum("yt:real", "Substantive Listen", []);
+    const markedAlbum = makeAlbum("yt:marked", "Marked Complete", []);
+
+    const briefEvent: PlaybackEvent = {
+      id: "ev_brief",
+      albumId: briefAlbum.id,
+      startedAt: "2026-12-11T23:00:00.000Z",
+      endedAt: "2026-12-11T23:01:00.000Z",
+      durationPlayedSeconds: 60, // < 5m and incomplete
+      completed: false,
+      lastTrackIndex: 1,
+      lastTrackTimeSeconds: 42,
+    };
+    const realEvent: PlaybackEvent = {
+      id: "ev_real",
+      albumId: realAlbum.id,
+      startedAt: "2026-12-11T12:00:00.000Z",
+      endedAt: "2026-12-11T12:10:00.000Z",
+      durationPlayedSeconds: MIN_SUBSTANTIVE_PLAY_SECONDS,
+      completed: false,
+    };
+    const markedEvent: PlaybackEvent = {
+      id: "ev_marked",
+      albumId: markedAlbum.id,
+      startedAt: "2026-12-11T08:00:00.000Z",
+      endedAt: "2026-12-11T08:00:00.000Z",
+      durationPlayedSeconds: 0,
+      completed: true,
+    };
+
+    expect(isSubstantivePlaybackEvent(briefEvent)).toBe(false);
+    expect(isSubstantivePlaybackEvent(realEvent)).toBe(true);
+    expect(isSubstantivePlaybackEvent(markedEvent)).toBe(true);
+
+    const stats = computeAlbumPlaybackStats(
+      [briefAlbum, realAlbum, markedAlbum],
+      [briefEvent, realEvent, markedEvent],
+      60,
+      nowMs,
+    );
+
+    const briefStats = stats.get(briefAlbum.id)!;
+    expect(briefStats.isNeverPlayed).toBe(true);
+    expect(briefStats.isDusty).toBe(true);
+    expect(briefStats.daysSinceLastPlay).toBeUndefined();
+    expect(briefStats.playCount).toBe(0);
+    expect(briefStats.totalPlayedSeconds).toBe(60);
+    // Resume position is still preserved for brief incomplete sessions
+    expect(briefStats.resumeTrackIndex).toBe(1);
+    expect(briefStats.resumeTimeSeconds).toBe(42);
+
+    expect(stats.get(realAlbum.id)?.isNeverPlayed).toBe(false);
+    expect(stats.get(realAlbum.id)?.playCount).toBe(1);
+    expect(stats.get(markedAlbum.id)?.isNeverPlayed).toBe(false);
+    expect(stats.get(markedAlbum.id)?.completedCount).toBe(1);
+  });
+
+  it("skips albums already played in the shuffle cycle while pinning explicit startAlbumId", () => {
+    const ids = ["yt:a1", "yt:a2", "yt:a3"];
+    const stats = computeAlbumPlaybackStats(albums, [], 60, nowMs);
+
+    const remaining = buildRotationQueue(ids, "shuffle", stats, {
+      playedInCycleIds: new Set(["yt:a1"]),
+      rng: () => 0.5,
+    });
+    expect(remaining).toHaveLength(2);
+    expect(remaining).not.toContain("yt:a1");
+
+    // Explicitly clicking an already-played album keeps it first, followed by unplayed items
+    const explicit = buildRotationQueue(ids, "shuffle", stats, {
+      playedInCycleIds: new Set(["yt:a1"]),
+      startAlbumId: "yt:a1",
+      rng: () => 0.5,
+    });
+    expect(explicit[0]).toBe("yt:a1");
+    expect(explicit).toHaveLength(3);
+
+    // Exhausted cycle resets over the full pool
+    const reset = buildRotationQueue(ids, "shuffle", stats, {
+      playedInCycleIds: new Set(ids),
+      rng: () => 0.5,
+    });
+    expect(reset).toHaveLength(3);
   });
 });

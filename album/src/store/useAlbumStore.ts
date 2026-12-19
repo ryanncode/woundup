@@ -19,9 +19,11 @@ import {
   saveFileHandleToDb,
   savePlaylistOrderToDb,
   saveSettingsToDb,
+  saveShuffleCyclesToDb,
   saveSyncMetaToDb,
   saveUiStateToDb,
   type PersistedUiState,
+  type ShuffleCycleStateMap,
   type SyncMetadata,
 } from "../db/indexedDb";
 import { applyPlaylistOrder } from "../rotation/dragReorder";
@@ -228,6 +230,7 @@ interface AlbumStoreState {
 
   rotationQueue: string[];
   rotationPlaylistId: string | null;
+  shuffleCycles: ShuffleCycleStateMap;
   sessionBlock: ActiveSessionBlock | null;
   sessionEndAlert: string | null;
   currentAlbumId: string | null;
@@ -248,6 +251,7 @@ interface AlbumStoreState {
   setActiveView: (view: ActiveView, playlistId?: string | null) => void;
   setSyncNotice: (msg: string | null) => void;
   dismissSessionEndAlert: () => void;
+  resetPlaylistShuffleCycle: (playlistId: string) => Promise<void>;
   setOnlineStatus: (online: boolean) => void;
 
   // Playlists
@@ -537,6 +541,38 @@ function getStatsMapFromState(
   );
 }
 
+async function recordShuffleCyclePlay(
+  get: () => AlbumStoreState,
+  set: (partial: Partial<AlbumStoreState>) => void,
+  playlistId: string | null | undefined,
+  albumId: string,
+): Promise<void> {
+  if (!playlistId) return;
+  const state = get();
+  const pl = state.playlists.find((p) => p.id === playlistId);
+  if (!pl) return;
+  const albumMap = new Map(state.albums.map((a) => [a.id, a]));
+  const playableIds = pl.albumIds.filter((id) => {
+    const alb = albumMap.get(id);
+    return alb ? isAlbumPlayable(alb) : false;
+  });
+  if (playableIds.length === 0) return;
+
+  const existing = new Set(state.shuffleCycles[playlistId] ?? []);
+  existing.add(albumId);
+  const allPlayed = playableIds.every((id) => existing.has(id));
+  const nextCycles: ShuffleCycleStateMap = { ...state.shuffleCycles };
+  if (allPlayed) {
+    delete nextCycles[playlistId];
+  } else {
+    nextCycles[playlistId] = Array.from(existing).filter((id) =>
+      playableIds.includes(id),
+    );
+  }
+  set({ shuffleCycles: nextCycles });
+  await saveShuffleCyclesToDb(nextCycles);
+}
+
 async function beginPlaybackSession(
   get: () => AlbumStoreState,
   set: (partial: Partial<AlbumStoreState>) => void,
@@ -679,6 +715,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
   rotationQueue: [],
   rotationPlaylistId: null,
+  shuffleCycles: {},
   sessionBlock: null,
   sessionEndAlert: null,
   currentAlbumId: null,
@@ -775,6 +812,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         history: persisted.history,
         settings: persisted.settings,
         syncMeta: persisted.syncMeta,
+        shuffleCycles: persisted.shuffleCycles ?? {},
         linkedFileHandle: extHandle,
         diskNeedsReconnect,
         diskModifiedExternally,
@@ -800,6 +838,17 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   setSyncNotice: (msg) => set({ syncNotice: msg }),
 
   dismissSessionEndAlert: () => set({ sessionEndAlert: null }),
+
+  resetPlaylistShuffleCycle: async (playlistId) => {
+    const nextCycles: ShuffleCycleStateMap = { ...get().shuffleCycles };
+    if (!(playlistId in nextCycles)) return;
+    delete nextCycles[playlistId];
+    set({
+      shuffleCycles: nextCycles,
+      syncNotice: "Shuffle cycle reset for this playlist.",
+    });
+    await saveShuffleCyclesToDb(nextCycles);
+  },
 
   setOnlineStatus: (online) => set({ isOnline: online }),
 
@@ -952,8 +1001,16 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     const nextView: ActiveView =
       state.selectedPlaylistId === id && !nextSelected ? "all" : state.activeView;
 
+    const nextCycles: ShuffleCycleStateMap = { ...state.shuffleCycles };
+    let cycleChanged = false;
+    if (id in nextCycles) {
+      delete nextCycles[id];
+      cycleChanged = true;
+    }
+
     set({
       playlists: albumPatch ? albumPatch.playlists : remainingPlaylists,
+      ...(cycleChanged ? { shuffleCycles: nextCycles } : {}),
       ...(albumPatch
         ? {
             albums: albumPatch.albums,
@@ -980,6 +1037,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
     await deletePlaylistRecord(id);
     await savePlaylistOrderToDb(remainingPlaylists.map((p) => p.id));
+    if (cycleChanged) {
+      await saveShuffleCyclesToDb(nextCycles);
+    }
     if (removedAlbumIds.length > 0) {
       await deleteAlbumRecords(removedAlbumIds);
     }
@@ -1632,6 +1692,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       history: [],
       rotationQueue: [],
       rotationPlaylistId: null,
+      shuffleCycles: {},
       sessionBlock: null,
       sessionEndAlert: null,
       currentAlbumId: null,
@@ -1658,6 +1719,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         history: [],
       }),
       savePlaylistOrderToDb([]),
+      saveShuffleCyclesToDb({}),
       markDefaultsSeeded(),
     ]);
     scheduleAutoDiskSync(get, "library");
@@ -1818,6 +1880,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           : undefined;
 
     const targetMinutes = state.settings.sessionDurationMinutes;
+    const playedInCycleIds =
+      pl.rotationMode === "shuffle"
+        ? new Set(state.shuffleCycles[playlistId] ?? [])
+        : undefined;
     const queue = buildRotationQueue(playableIds, pl.rotationMode, statsMap, {
       startAlbumId: chosenStart,
       albumTiers: pl.albumTiers,
@@ -1825,6 +1891,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       albumAxes: pl.albumAxes,
       albumsById: albumMap,
       sessionDurationMinutes: targetMinutes,
+      playedInCycleIds,
     });
     if (queue.length === 0) return;
 
@@ -1988,6 +2055,12 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
           history: s.history.map((h) => (h.id === finished.id ? finished : h)),
         }));
         await putPlaybackEvent(finished);
+        await recordShuffleCyclePlay(
+          get,
+          set,
+          state.rotationPlaylistId,
+          finished.albumId,
+        );
       }
     }
 
@@ -2080,9 +2153,24 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       }
     }
 
-    const latest = get();
+    const latestAfterEnd = get();
     const nextRapidStreak =
-      playedSeconds >= MIN_REAL_PLAY_SECONDS ? 0 : latest.rapidEndStreak + 1;
+      playedSeconds >= MIN_REAL_PLAY_SECONDS ? 0 : latestAfterEnd.rapidEndStreak + 1;
+
+    if (
+      playedSeconds >= MIN_REAL_PLAY_SECONDS &&
+      latestAfterEnd.currentAlbumId &&
+      latestAfterEnd.rotationPlaylistId
+    ) {
+      await recordShuffleCyclePlay(
+        get,
+        set,
+        latestAfterEnd.rotationPlaylistId,
+        latestAfterEnd.currentAlbumId,
+      );
+    }
+
+    const latest = get();
 
     if (nextRapidStreak >= MAX_RAPID_END_STREAK) {
       set({
@@ -2140,24 +2228,30 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         }
 
         const statsMap = getStatsMapFromState(latest);
+        const rolloverCycleIds = latest.sessionBlock.playlistId
+          ? new Set(latest.shuffleCycles[latest.sessionBlock.playlistId] ?? [])
+          : new Set<string>();
         const blockSet = new Set(latest.sessionBlock.blockAlbumIds);
-        const freshOutsideBlock = rolloverCandidates.filter(
-          (id) => !blockSet.has(id),
+        const unplayedOutsideBlock = healthyPool.filter(
+          (id) => !blockSet.has(id) && !rolloverCycleIds.has(id),
         );
-        const restInsideBlock = healthyPool.filter((id) => blockSet.has(id));
-        const shuffledQueue =
-          freshOutsideBlock.length > 0
-            ? [
-                ...buildRotationQueue(freshOutsideBlock, "shuffle", statsMap, {
-                  albumsById: albumMap,
-                }),
-                ...buildRotationQueue(restInsideBlock, "shuffle", statsMap, {
-                  albumsById: albumMap,
-                }),
-              ]
-            : buildRotationQueue(healthyPool, "shuffle", statsMap, {
-                albumsById: albumMap,
-              });
+        const unplayedInsideBlock = healthyPool.filter(
+          (id) => blockSet.has(id) && !rolloverCycleIds.has(id),
+        );
+        const alreadyPlayedInCycle = healthyPool.filter((id) =>
+          rolloverCycleIds.has(id),
+        );
+        const shuffledQueue = [
+          ...buildRotationQueue(unplayedOutsideBlock, "shuffle", statsMap, {
+            albumsById: albumMap,
+          }),
+          ...buildRotationQueue(unplayedInsideBlock, "shuffle", statsMap, {
+            albumsById: albumMap,
+          }),
+          ...buildRotationQueue(alreadyPlayedInCycle, "shuffle", statsMap, {
+            albumsById: albumMap,
+          }),
+        ];
 
         const nextShuffleId =
           shuffledQueue.find((id) => id !== latest.currentAlbumId) ??
@@ -2299,6 +2393,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       syncNotice: `Marked "${album.title}" as played.`,
     }));
     await putPlaybackEvent(event);
+    await recordShuffleCyclePlay(get, set, playlistId, albumId);
     scheduleAutoDiskSync(get, "history");
   },
 

@@ -152,6 +152,8 @@ export const SESSION_DURATION_OPTIONS: ReadonlyArray<{
   { minutes: 180, label: "3h" },
   { minutes: 360, label: "6h" },
   { minutes: 540, label: "9h" },
+  { minutes: 720, label: "12h" },
+  { minutes: 1080, label: "18h" },
   { minutes: null, label: "Full" },
 ];
 

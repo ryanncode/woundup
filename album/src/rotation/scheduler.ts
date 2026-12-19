@@ -461,6 +461,7 @@ export function selectSessionBlockIds(
     albumAxes?: Record<string, string[]>;
     albumsById?: Map<string, AlbumRecord>;
     rng?: () => number;
+    playedInCycleIds?: ReadonlySet<string>;
   },
 ): string[] {
   const targetSeconds = targetMinutes * 60;
@@ -828,10 +829,35 @@ export function buildRotationQueue(
     albumsById?: Map<string, AlbumRecord>;
     rng?: () => number;
     sessionDurationMinutes?: number | null;
+    playedInCycleIds?: ReadonlySet<string>;
   },
 ): string[] {
-  const uniqueIds = Array.from(new Set(albumIds));
-  if (uniqueIds.length === 0) return [];
+  const rawUniqueIds = Array.from(new Set(albumIds));
+  if (rawUniqueIds.length === 0) return [];
+
+  // In full-cycle shuffle mode, prioritize albums not yet played in the current cycle
+  // while keeping an explicitly requested startAlbumId pinned first.
+  const uniqueIds = (() => {
+    if (
+      mode !== "shuffle" ||
+      !options?.playedInCycleIds ||
+      options.playedInCycleIds.size === 0
+    ) {
+      return rawUniqueIds;
+    }
+    const unplayed = rawUniqueIds.filter(
+      (id) => !options.playedInCycleIds!.has(id),
+    );
+    if (unplayed.length === 0) return rawUniqueIds;
+    if (
+      options.startAlbumId &&
+      rawUniqueIds.includes(options.startAlbumId) &&
+      !unplayed.includes(options.startAlbumId)
+    ) {
+      return [options.startAlbumId, ...unplayed];
+    }
+    return unplayed;
+  })();
 
   const targetMinutes = options?.sessionDurationMinutes;
   const rapidTransitions = Boolean(
@@ -839,7 +865,10 @@ export function buildRotationQueue(
   );
   const workingIds =
     targetMinutes && targetMinutes > 0
-      ? selectSessionBlockIds(uniqueIds, mode, statsMap, targetMinutes, options)
+      ? selectSessionBlockIds(uniqueIds, mode, statsMap, targetMinutes, {
+          ...options,
+          playedInCycleIds: undefined,
+        })
       : uniqueIds;
 
   const originalIndex = new Map<string, number>();

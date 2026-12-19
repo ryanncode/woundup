@@ -8,6 +8,7 @@ import {
 const dbMocks = vi.hoisted(() => ({
   putPlaylist: vi.fn(async () => {}),
   putPlaybackEvent: vi.fn(async () => {}),
+  saveShuffleCyclesToDb: vi.fn(async () => {}),
 }));
 
 vi.mock("../db/indexedDb", async () => {
@@ -18,6 +19,7 @@ vi.mock("../db/indexedDb", async () => {
     ...actual,
     putPlaylist: dbMocks.putPlaylist,
     putPlaybackEvent: dbMocks.putPlaybackEvent,
+    saveShuffleCyclesToDb: dbMocks.saveShuffleCyclesToDb,
   };
 });
 
@@ -74,6 +76,7 @@ describe("playback session switching & playbackNonce", () => {
         makePlaylist("pl_2", "Playlist Two", [alb2.id, alb3.id]),
       ],
       history: [],
+      shuffleCycles: {},
       activeView: "playlist",
       selectedPlaylistId: "pl_1",
       rotationQueue: [alb1.id, alb2.id],
@@ -292,5 +295,69 @@ describe("playback session switching & playbackNonce", () => {
     expect(state.sessionEndAlert).toContain("1.5h block");
     expect(state.rotationQueue).toHaveLength(4);
     expect(state.currentAlbumId).not.toBe(four[0].id);
+  });
+
+  it("persists per-playlist shuffle cycle state across runs and resets cleanly after full pool completion", async () => {
+    const three = [1, 2, 3].map((n) => ({
+      ...makeAlbum(`yt:OLAK5uy_cyc0000${n}`, `Cycle Album ${n}`),
+      artist: `Artist ${n}`,
+    }));
+    const pl: GenrePlaylist = {
+      ...makePlaylist("pl_cycle", "Cycle Crate", three.map((a) => a.id)),
+      rotationMode: "shuffle",
+    };
+
+    useAlbumStore.setState({
+      hydrated: true,
+      albums: three,
+      playlists: [pl],
+      history: [],
+      shuffleCycles: { [pl.id]: [three[0].id] },
+      settings: {
+        ...DEFAULT_ALBUM_SETTINGS,
+        sessionDurationMinutes: null,
+        autoAdvanceOnAlbumEnd: true,
+      },
+      sessionBlock: null,
+      sessionEndAlert: null,
+      rapidEndStreak: 0,
+    });
+
+    // Only remaining unplayed albums [1, 2] enter the shuffle queue
+    useAlbumStore.getState().startPlaylistRotation(pl.id);
+    let state = useAlbumStore.getState();
+    expect(state.rotationQueue).toHaveLength(2);
+    expect(state.rotationQueue).not.toContain(three[0].id);
+
+    // Rapid ending (< 5s) does NOT mark album played in the shuffle cycle
+    await useAlbumStore.getState().handleAlbumEnded();
+    expect(useAlbumStore.getState().shuffleCycles[pl.id]).toEqual([three[0].id]);
+
+    // Substantive listen marks the album played and persists to IndexedDB
+    await useAlbumStore.getState().recordPlaybackTick({
+      secondsDelta: 60,
+      trackIndex: 0,
+      trackTimeSeconds: 60,
+      totalTracks: 8,
+      trackDurationSeconds: 240,
+    });
+    const finishedFirst = useAlbumStore.getState().currentAlbumId!;
+    await useAlbumStore.getState().handleAlbumEnded();
+    state = useAlbumStore.getState();
+    expect(state.shuffleCycles[pl.id]).toContain(three[0].id);
+    expect(state.shuffleCycles[pl.id]).toContain(finishedFirst);
+    expect(dbMocks.saveShuffleCyclesToDb).toHaveBeenCalled();
+
+    // Completing the final remaining album resets the cycle cleanly
+    const lastRemaining = three.find(
+      (a) => a.id !== three[0].id && a.id !== finishedFirst,
+    )!;
+    await useAlbumStore.getState().markAlbumPlayed(lastRemaining.id, pl.id);
+    expect(useAlbumStore.getState().shuffleCycles[pl.id]).toBeUndefined();
+
+    // Manual reset clears an in-progress cycle
+    useAlbumStore.setState({ shuffleCycles: { [pl.id]: [three[0].id] } });
+    await useAlbumStore.getState().resetPlaylistShuffleCycle(pl.id);
+    expect(useAlbumStore.getState().shuffleCycles[pl.id]).toBeUndefined();
   });
 });

@@ -11,6 +11,7 @@ const dbMocks = vi.hoisted(() => ({
   deleteAlbumRecord: vi.fn(async () => {}),
   putPlaylist: vi.fn(async () => {}),
   savePlaylistOrderToDb: vi.fn(async () => {}),
+  saveShuffleCyclesToDb: vi.fn(async () => {}),
   replaceLibraryCollections: vi.fn(async () => {}),
   markDefaultsSeeded: vi.fn(async () => {}),
 }));
@@ -26,6 +27,7 @@ vi.mock("../db/indexedDb", async () => {
     deleteAlbumRecord: dbMocks.deleteAlbumRecord,
     putPlaylist: dbMocks.putPlaylist,
     savePlaylistOrderToDb: dbMocks.savePlaylistOrderToDb,
+    saveShuffleCyclesToDb: dbMocks.saveShuffleCyclesToDb,
     replaceLibraryCollections: dbMocks.replaceLibraryCollections,
     markDefaultsSeeded: dbMocks.markDefaultsSeeded,
   };
@@ -222,6 +224,7 @@ describe("playlist deletion impact & orphaned library cleanup", () => {
       history: [],
     });
     expect(dbMocks.savePlaylistOrderToDb).toHaveBeenCalledWith([]);
+    expect(dbMocks.saveShuffleCyclesToDb).toHaveBeenCalledWith({});
     expect(dbMocks.markDefaultsSeeded).toHaveBeenCalledTimes(1);
   });
 });

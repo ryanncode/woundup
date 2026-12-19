@@ -44,6 +44,15 @@ export interface TagFacet {
 
 const MS_PER_DAY = 86_400_000;
 
+/** Minimum played duration (seconds) for an incomplete session to count toward cooldown & freshness. */
+export const MIN_SUBSTANTIVE_PLAY_SECONDS = 5 * 60;
+
+/** Returns true when a playback event is completed or long enough to count as a real listen. */
+export function isSubstantivePlaybackEvent(event: PlaybackEvent): boolean {
+  if (event.completed) return true;
+  return (event.durationPlayedSeconds || 0) >= MIN_SUBSTANTIVE_PLAY_SECONDS;
+}
+
 export function computeAlbumPlaybackStats(
   albums: AlbumRecord[],
   history: PlaybackEvent[],
@@ -66,27 +75,37 @@ export function computeAlbumPlaybackStats(
     let playCount = 0;
     let completedCount = 0;
     let totalPlayedSeconds = 0;
-    let latestMs = -1;
-    let latestIso: string | undefined;
-    let latestEvent: PlaybackEvent | undefined;
+    let latestSubstantiveMs = -1;
+    let latestSubstantiveIso: string | undefined;
+    let latestAnyMs = -1;
+    let latestAnyEvent: PlaybackEvent | undefined;
 
     for (const ev of events) {
-      playCount += 1;
-      if (ev.completed) completedCount += 1;
       totalPlayedSeconds += Math.max(0, ev.durationPlayedSeconds || 0);
+      if (ev.completed) completedCount += 1;
 
       const stamp = ev.endedAt ?? ev.startedAt;
       const parsedMs = Date.parse(stamp);
-      if (Number.isFinite(parsedMs) && parsedMs >= latestMs) {
-        latestMs = parsedMs;
-        latestIso = stamp;
-        latestEvent = ev;
+
+      if (Number.isFinite(parsedMs) && parsedMs >= latestAnyMs) {
+        latestAnyMs = parsedMs;
+        latestAnyEvent = ev;
+      }
+
+      if (isSubstantivePlaybackEvent(ev)) {
+        playCount += 1;
+        if (Number.isFinite(parsedMs) && parsedMs >= latestSubstantiveMs) {
+          latestSubstantiveMs = parsedMs;
+          latestSubstantiveIso = stamp;
+        }
       }
     }
 
-    const isNeverPlayed = latestMs < 0;
+    const isNeverPlayed = latestSubstantiveMs < 0;
     const daysSinceLastPlay =
-      latestMs >= 0 ? Math.max(0, Math.floor((nowMs - latestMs) / MS_PER_DAY)) : undefined;
+      latestSubstantiveMs >= 0
+        ? Math.max(0, Math.floor((nowMs - latestSubstantiveMs) / MS_PER_DAY))
+        : undefined;
 
     const isDusty =
       isNeverPlayed ||
@@ -97,18 +116,18 @@ export function computeAlbumPlaybackStats(
       playCount,
       completedCount,
       totalPlayedSeconds,
-      lastPlayedAt: latestIso,
+      lastPlayedAt: latestSubstantiveIso,
       daysSinceLastPlay,
       isNeverPlayed,
       isDusty,
       // Only offer resume bookmark when last session wasn't completed
       resumeTrackIndex:
-        latestEvent && !latestEvent.completed
-          ? latestEvent.lastTrackIndex
+        latestAnyEvent && !latestAnyEvent.completed
+          ? latestAnyEvent.lastTrackIndex
           : undefined,
       resumeTimeSeconds:
-        latestEvent && !latestEvent.completed
-          ? latestEvent.lastTrackTimeSeconds
+        latestAnyEvent && !latestAnyEvent.completed
+          ? latestAnyEvent.lastTrackTimeSeconds
           : undefined,
     });
   }

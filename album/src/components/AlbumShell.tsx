@@ -486,6 +486,19 @@ export function AlbumShell({
               statsMap={statsMap}
               dustyThresholdDays={store.settings.dustyThresholdDays}
               sessionDurationMinutes={store.settings.sessionDurationMinutes}
+              shuffleCyclePlayedCount={
+                selectedPlaylist
+                  ? (store.shuffleCycles[selectedPlaylist.id]?.length ?? 0)
+                  : 0
+              }
+              shuffleCycleTotalCount={
+                selectedPlaylist
+                  ? selectedPlaylist.albumIds.filter((id) => {
+                      const alb = store.albums.find((a) => a.id === id);
+                      return alb ? isAlbumPlayable(alb) : false;
+                    }).length
+                  : 0
+              }
               viewMode={store.settings.viewMode}
               tagFilter={store.tagFilter}
               currentAlbumId={store.currentAlbumId}
@@ -495,6 +508,9 @@ export function AlbumShell({
               }
               onChangeSessionDuration={(minutes) =>
                 void store.updateSettings({ sessionDurationMinutes: minutes })
+              }
+              onResetShuffleCycle={(plId) =>
+                void store.resetPlaylistShuffleCycle(plId)
               }
               onUpdatePlaylistMode={(plId, mode) =>
                 void store.updatePlaylist(plId, { rotationMode: mode })

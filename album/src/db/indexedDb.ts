@@ -89,6 +89,8 @@ export interface PersistedUiState {
   selectedPlaylistId?: string | null;
 }
 
+export type ShuffleCycleStateMap = Record<string, string[]>;
+
 export interface PersistedAlbumState {
   albums: AlbumRecord[];
   playlists: GenrePlaylist[];
@@ -99,6 +101,22 @@ export interface PersistedAlbumState {
   uiState?: PersistedUiState;
   defaultsSeeded?: boolean;
   playlistOrder?: string[];
+  shuffleCycles?: ShuffleCycleStateMap;
+}
+
+function normalizeShuffleCycles(raw: unknown): ShuffleCycleStateMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: ShuffleCycleStateMap = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key.trim() || !Array.isArray(val)) continue;
+    const ids = Array.from(
+      new Set(
+        val.filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+      ),
+    );
+    if (ids.length > 0) out[key] = ids;
+  }
+  return out;
 }
 
 export async function loadPersistedState(): Promise<PersistedAlbumState> {
@@ -113,6 +131,7 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     uiStateEntry,
     defaultsSeededEntry,
     playlistOrderEntry,
+    shuffleCyclesEntry,
   ] = await Promise.all([
     db.getAll("albums"),
     db.getAll("playlists"),
@@ -123,6 +142,7 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     db.get("meta", "uiState"),
     db.get("meta", "defaultsSeeded"),
     db.get("meta", "playlistOrder"),
+    db.get("meta", "shuffleCycles"),
   ]);
 
   const settings: AlbumSettings = {
@@ -160,6 +180,7 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     uiState,
     defaultsSeeded: Boolean(defaultsSeededEntry?.value),
     playlistOrder,
+    shuffleCycles: normalizeShuffleCycles(shuffleCyclesEntry?.value),
   };
 }
 
@@ -274,6 +295,13 @@ export async function markDefaultsSeeded(): Promise<void> {
 export async function savePlaylistOrderToDb(order: string[]): Promise<void> {
   const db = await getDb();
   await db.put("meta", { key: "playlistOrder", value: order });
+}
+
+export async function saveShuffleCyclesToDb(
+  cycles: ShuffleCycleStateMap,
+): Promise<void> {
+  const db = await getDb();
+  await db.put("meta", { key: "shuffleCycles", value: cycles });
 }
 
 export async function saveFileHandleToDb(

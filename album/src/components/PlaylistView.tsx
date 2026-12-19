@@ -103,12 +103,15 @@ interface PlaylistViewProps {
   statsMap: Map<string, AlbumPlaybackStats>;
   dustyThresholdDays: number;
   sessionDurationMinutes: number | null;
+  shuffleCyclePlayedCount?: number;
+  shuffleCycleTotalCount?: number;
   viewMode: ViewMode;
   tagFilter: TagFilterState;
   currentAlbumId: string | null;
   isPlaying: boolean;
   onChangeViewMode: (mode: ViewMode) => void;
   onChangeSessionDuration: (minutes: number | null) => void;
+  onResetShuffleCycle?: (playlistId: string) => void;
   onUpdatePlaylistMode: (playlistId: string, mode: RotationMode) => void;
   onEditPlaylist: (playlist: GenrePlaylist) => void;
   onDeletePlaylist?: (playlist: GenrePlaylist) => void;
@@ -206,12 +209,15 @@ export function PlaylistView({
   statsMap,
   dustyThresholdDays,
   sessionDurationMinutes,
+  shuffleCyclePlayedCount = 0,
+  shuffleCycleTotalCount = 0,
   viewMode,
   tagFilter,
   currentAlbumId,
   isPlaying,
   onChangeViewMode,
   onChangeSessionDuration,
+  onResetShuffleCycle,
   onUpdatePlaylistMode,
   onEditPlaylist,
   onDeletePlaylist,
@@ -1301,6 +1307,23 @@ export function PlaylistView({
                   </option>
                 ))}
               </select>
+
+              {playlist.rotationMode === "shuffle" &&
+                shuffleCyclePlayedCount > 0 &&
+                onResetShuffleCycle && (
+                  <button
+                    type="button"
+                    onClick={() => onResetShuffleCycle(playlist.id)}
+                    title="Albums already played in the current full-cycle shuffle (persisted across reloads). Click to reset cycle."
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-teal-300"
+                  >
+                    <RotateCcw size={11} />
+                    Cycle {shuffleCyclePlayedCount}
+                    {shuffleCycleTotalCount > 0
+                      ? `/${shuffleCycleTotalCount}`
+                      : ""}
+                  </button>
+                )}
 
               <button
                 type="button"
