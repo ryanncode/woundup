@@ -96,7 +96,20 @@ declare global {
   }
 }
 
+const SC_API_SCRIPT_SRC = "https://w.soundcloud.com/player/api.js";
+const SC_API_TIMEOUT_MS = 10_000;
+
 let scApiPromise: Promise<SCGlobal> | null = null;
+
+/** Clears cached promise and removes any stalled/failed script tag so the next load retries cleanly. */
+export function resetSoundCloudWidgetApi(): void {
+  scApiPromise = null;
+  if (typeof document !== "undefined") {
+    document
+      .querySelectorAll<HTMLScriptElement>(`script[src="${SC_API_SCRIPT_SRC}"]`)
+      .forEach((s) => s.remove());
+  }
+}
 
 export function loadSoundCloudWidgetApi(): Promise<SCGlobal> {
   if (typeof window === "undefined") {
@@ -114,45 +127,69 @@ export function loadSoundCloudWidgetApi(): Promise<SCGlobal> {
   }
 
   scApiPromise = new Promise<SCGlobal>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://w.soundcloud.com/player/api.js"]',
-    );
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const finish = () => {
-      if (window.SC?.Widget) {
-        resolve(window.SC);
-      } else {
-        scApiPromise = null;
-        reject(new Error("SoundCloud Widget API loaded without SC.Widget."));
+    const cleanupTimers = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
       }
     };
 
-    if (existing) {
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resetSoundCloudWidgetApi();
+      reject(new Error(message));
+    };
+
+    const succeed = (sc: SCGlobal) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve(sc);
+    };
+
+    // Remove any stale script left behind by an aborted load or prior tab suspend
+    document
+      .querySelectorAll<HTMLScriptElement>(`script[src="${SC_API_SCRIPT_SRC}"]`)
+      .forEach((s) => s.remove());
+
+    pollTimer = setInterval(() => {
       if (window.SC?.Widget) {
-        resolve(window.SC);
-        return;
+        succeed(window.SC);
       }
-      existing.addEventListener("load", finish, { once: true });
-      existing.addEventListener(
-        "error",
-        () => {
-          scApiPromise = null;
-          reject(new Error("Failed to load SoundCloud Widget API script."));
-        },
-        { once: true },
-      );
-      return;
-    }
+    }, 250);
+
+    timeoutTimer = setTimeout(() => {
+      fail("SoundCloud player API timed out. Check connection or reload the player.");
+    }, SC_API_TIMEOUT_MS);
 
     const script = document.createElement("script");
-    script.src = "https://w.soundcloud.com/player/api.js";
+    script.src = SC_API_SCRIPT_SRC;
     script.async = true;
-    script.addEventListener("load", finish, { once: true });
+    script.addEventListener(
+      "load",
+      () => {
+        if (window.SC?.Widget) {
+          succeed(window.SC);
+        } else {
+          fail("SoundCloud Widget API loaded without SC.Widget.");
+        }
+      },
+      { once: true },
+    );
     script.addEventListener(
       "error",
       () => {
-        scApiPromise = null;
-        reject(new Error("Failed to load SoundCloud Widget API script."));
+        fail("Failed to load SoundCloud Widget API script.");
       },
       { once: true },
     );

@@ -78,7 +78,20 @@ declare global {
   }
 }
 
+const YT_API_SCRIPT_SRC = "https://www.youtube.com/iframe_api";
+const YT_API_TIMEOUT_MS = 10_000;
+
 let apiPromise: Promise<YTGlobal> | null = null;
+
+/** Clears cached promise and removes any stalled/failed script tag so the next load retries cleanly. */
+export function resetYouTubeIframeApi(): void {
+  apiPromise = null;
+  if (typeof document !== "undefined") {
+    document
+      .querySelectorAll<HTMLScriptElement>(`script[src="${YT_API_SCRIPT_SRC}"]`)
+      .forEach((s) => s.remove());
+  }
+}
 
 export function loadYouTubeIframeApi(): Promise<YTGlobal> {
   if (typeof window === "undefined") {
@@ -94,31 +107,69 @@ export function loadYouTubeIframeApi(): Promise<YTGlobal> {
   }
 
   apiPromise = new Promise<YTGlobal>((resolve, reject) => {
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[src="https://www.youtube.com/iframe_api"]',
-    );
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanupTimers = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+    };
+
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resetYouTubeIframeApi();
+      reject(new Error(message));
+    };
+
+    const succeed = (yt: YTGlobal) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve(yt);
+    };
+
+    // Remove any stale script left behind by an aborted load or prior tab suspend
+    document
+      .querySelectorAll<HTMLScriptElement>(`script[src="${YT_API_SCRIPT_SRC}"]`)
+      .forEach((s) => s.remove());
 
     const prevReady = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       prevReady?.();
       if (window.YT?.Player) {
-        resolve(window.YT);
+        succeed(window.YT);
       } else {
-        apiPromise = null;
-        reject(new Error("YouTube IFrame API loaded without YT.Player."));
+        fail("YouTube IFrame API loaded without YT.Player.");
       }
     };
 
-    if (!existingScript) {
-      const script = document.createElement("script");
-      script.src = "https://www.youtube.com/iframe_api";
-      script.async = true;
-      script.onerror = () => {
-        apiPromise = null;
-        reject(new Error("Failed to load YouTube IFrame API script."));
-      };
-      document.head.appendChild(script);
-    }
+    // Fallback poll in case YT.Player finishes initializing without triggering our callback
+    pollTimer = setInterval(() => {
+      if (window.YT?.Player) {
+        succeed(window.YT);
+      }
+    }, 250);
+
+    timeoutTimer = setTimeout(() => {
+      fail("YouTube player API timed out. Check connection or reload the player.");
+    }, YT_API_TIMEOUT_MS);
+
+    const script = document.createElement("script");
+    script.src = YT_API_SCRIPT_SRC;
+    script.async = true;
+    script.onerror = () => {
+      fail("Failed to load YouTube IFrame API script.");
+    };
+    document.head.appendChild(script);
   });
 
   return apiPromise;

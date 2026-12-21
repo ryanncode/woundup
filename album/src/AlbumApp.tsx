@@ -31,8 +31,23 @@ export function AlbumApp() {
   useEffect(() => {
     const handleOnline = () => setOnlineStatus(true);
     const handleOffline = () => setOnlineStatus(false);
+    const syncConnectivity = () => {
+      if (typeof navigator !== "undefined") {
+        setOnlineStatus(navigator.onLine);
+      }
+    };
     const handleFocus = () => {
+      syncConnectivity();
       void checkDiskForExternalChanges();
+    };
+    const handlePageShow = () => {
+      syncConnectivity();
+      void checkDiskForExternalChanges();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncConnectivity();
+      }
     };
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -43,12 +58,16 @@ export function AlbumApp() {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("pageshow", handlePageShow);
+    document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("beforeinstallprompt", handleBeforeInstall);
 
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("pageshow", handlePageShow);
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
     };
   }, [setOnlineStatus, checkDiskForExternalChanges]);

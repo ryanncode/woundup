@@ -11,6 +11,7 @@ import {
   Minimize2,
   Pause,
   Play,
+  RefreshCw,
   SkipBack,
   SkipForward,
   StepBack,
@@ -28,12 +29,14 @@ import {
 import {
   buildSoundCloudEmbedUrl,
   loadSoundCloudWidgetApi,
+  resetSoundCloudWidgetApi,
   type SCWidgetInstance,
 } from "../soundcloud/widgetApi";
 import {
   YTPlayerState,
   describeYouTubeError,
   loadYouTubeIframeApi,
+  resetYouTubeIframeApi,
   type YTPlayerInstance,
   type YTPlayerOptions,
 } from "../youtube/iframeApi";
@@ -173,8 +176,20 @@ export function PlayerDock({
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [expandedVideo, setExpandedVideo] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [loadState, setLoadState] = useState<{
+    key: string | null;
+    status: "loading" | "ready" | "stuck";
+  }>({ key: null, status: "loading" });
 
   const sessionKey = currentAlbum ? `${currentAlbum.id}::${playbackNonce}` : null;
+  const effectiveSessionKey = sessionKey ? `${sessionKey}::r${retryCount}` : null;
+  const playerStatus: "loading" | "ready" | "stuck" =
+    !effectiveSessionKey || !isOnline
+      ? "ready"
+      : loadState.key === effectiveSessionKey
+        ? loadState.status
+        : "loading";
   const provider: "youtube" | "soundcloud" | null = currentAlbum
     ? currentAlbum.youtubePlaylistId || currentAlbum.youtubeVideoId
       ? "youtube"
@@ -215,7 +230,7 @@ export function PlayerDock({
 
   // Mount a fresh YouTube IFrame Player per playback session so switching playlists/albums never hits stale YT playlist queues
   useEffect(() => {
-    if (!sessionKey || !isOnline || provider !== "youtube") return;
+    if (!effectiveSessionKey || !isOnline || provider !== "youtube") return;
     const hostEl = hostRef.current;
     const initialCb = callbacksRef.current;
     const targetAlbum = initialCb.currentAlbum;
@@ -223,6 +238,21 @@ export function PlayerDock({
 
     let disposed = false;
     let localPlayer: YTPlayerInstance | null = null;
+    let readyWatchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      if (!disposed && !readyRef.current) {
+        setLoadState({ key: effectiveSessionKey, status: "stuck" });
+      }
+    }, 12_000);
+
+    const markReady = () => {
+      if (readyWatchdog) {
+        clearTimeout(readyWatchdog);
+        readyWatchdog = null;
+      }
+      if (!disposed) {
+        setLoadState({ key: effectiveSessionKey, status: "ready" });
+      }
+    };
 
     const options = buildPlayerOptions(
       targetAlbum,
@@ -232,6 +262,7 @@ export function PlayerDock({
         onReady: (ev) => {
           if (disposed) return;
           readyRef.current = true;
+          markReady();
           try {
             const state = ev.target.getPlayerState();
             if (
@@ -246,6 +277,7 @@ export function PlayerDock({
         },
         onStateChange: (ev) => {
           if (disposed) return;
+          markReady();
           const cb = callbacksRef.current;
           if (endTimerRef.current) {
             clearTimeout(endTimerRef.current);
@@ -284,6 +316,7 @@ export function PlayerDock({
         },
         onError: (ev) => {
           if (disposed) return;
+          markReady();
           const msg = describeYouTubeError(ev.data);
           void callbacksRef.current.onPlayerError(msg, ev.data);
         },
@@ -291,6 +324,7 @@ export function PlayerDock({
     );
 
     if (!options) {
+      markReady();
       void initialCb.onPlayerError("Invalid YouTube playlist or video ID.", 2);
       return;
     }
@@ -308,6 +342,7 @@ export function PlayerDock({
       })
       .catch((err) => {
         if (!disposed) {
+          setLoadState({ key: effectiveSessionKey, status: "stuck" });
           void callbacksRef.current.onPlayerError(
             err instanceof Error
               ? err.message
@@ -318,6 +353,10 @@ export function PlayerDock({
 
     return () => {
       disposed = true;
+      if (readyWatchdog) {
+        clearTimeout(readyWatchdog);
+        readyWatchdog = null;
+      }
       if (endTimerRef.current) {
         clearTimeout(endTimerRef.current);
         endTimerRef.current = null;
@@ -340,16 +379,30 @@ export function PlayerDock({
       readyRef.current = false;
       hostEl.innerHTML = "";
     };
-  }, [sessionKey, isOnline, provider]);
+  }, [effectiveSessionKey, isOnline, provider]);
 
   // Mount and bind the official SoundCloud Widget API for SoundCloud track/set sessions
   useEffect(() => {
-    if (!sessionKey || !isOnline || provider !== "soundcloud") return;
+    if (!effectiveSessionKey || !isOnline || provider !== "soundcloud") return;
     const iframeEl = scIframeRef.current;
     const targetAlbum = callbacksRef.current.currentAlbum;
     if (!iframeEl || !targetAlbum?.soundcloudUrl) return;
 
     let disposed = false;
+    let readyWatchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      if (!disposed && !readyRef.current) {
+        setLoadState({ key: effectiveSessionKey, status: "stuck" });
+      }
+    }, 12_000);
+    const markReady = () => {
+      if (readyWatchdog) {
+        clearTimeout(readyWatchdog);
+        readyWatchdog = null;
+      }
+      if (!disposed) {
+        setLoadState({ key: effectiveSessionKey, status: "ready" });
+      }
+    };
     let widget: SCWidgetInstance | null = null;
     let eventsRef:
       | {
@@ -406,6 +459,7 @@ export function PlayerDock({
         widget.bind(eventsRef.READY, () => {
           if (disposed || !widget) return;
           readyRef.current = true;
+          markReady();
           const pending = scPendingResumeRef.current;
           try {
             widget.getSounds((sounds) => {
@@ -455,6 +509,8 @@ export function PlayerDock({
 
         widget.bind(eventsRef.PLAY, () => {
           if (disposed || !widget) return;
+          readyRef.current = true;
+          markReady();
           const cb = callbacksRef.current;
           if (endTimerRef.current) {
             clearTimeout(endTimerRef.current);
@@ -585,6 +641,7 @@ export function PlayerDock({
 
         widget.bind(eventsRef.ERROR, () => {
           if (disposed) return;
+          markReady();
           void callbacksRef.current.onPlayerError(
             "SoundCloud reported a playback or embed error for this release.",
           );
@@ -592,6 +649,11 @@ export function PlayerDock({
       })
       .catch((err) => {
         if (!disposed) {
+          if (readyWatchdog) {
+            clearTimeout(readyWatchdog);
+            readyWatchdog = null;
+          }
+          setLoadState({ key: effectiveSessionKey, status: "stuck" });
           void callbacksRef.current.onPlayerError(
             err instanceof Error
               ? err.message
@@ -602,6 +664,10 @@ export function PlayerDock({
 
     return () => {
       disposed = true;
+      if (readyWatchdog) {
+        clearTimeout(readyWatchdog);
+        readyWatchdog = null;
+      }
       if (endTimerRef.current) {
         clearTimeout(endTimerRef.current);
         endTimerRef.current = null;
@@ -624,7 +690,7 @@ export function PlayerDock({
       scPendingResumeRef.current = null;
       readyRef.current = false;
     };
-  }, [sessionKey, isOnline, provider]);
+  }, [effectiveSessionKey, isOnline, provider]);
 
   // Poll playback time & track index while playing (YouTube only; SoundCloud pushes PLAY_PROGRESS)
   useEffect(() => {
@@ -918,21 +984,70 @@ export function PlayerDock({
           <div
             className={
               expandedVideo
-                ? "w-full aspect-video bg-black border-2 border-slate-700 rounded overflow-hidden shadow-2xl"
-                : "w-full max-w-2xl lg:max-w-none lg:w-[460px] xl:w-[540px] aspect-video shrink-0 bg-black border-2 border-slate-700 rounded overflow-hidden shadow-lg"
+                ? "relative w-full aspect-video bg-black border-2 border-slate-700 rounded overflow-hidden shadow-2xl"
+                : "relative w-full max-w-2xl lg:max-w-none lg:w-[460px] xl:w-[540px] aspect-video shrink-0 bg-black border-2 border-slate-700 rounded overflow-hidden shadow-lg"
             }
           >
             {provider === "soundcloud" && scEmbedUrl ? (
               <iframe
                 ref={scIframeRef}
-                key={sessionKey ?? "sc-player"}
+                key={effectiveSessionKey ?? "sc-player"}
                 src={scEmbedUrl}
                 allow="autoplay"
                 title="SoundCloud Player"
                 className="w-full h-full border-0"
               />
             ) : (
-              <div ref={hostRef} className="w-full h-full" />
+              <div key="yt-host" ref={hostRef} className="w-full h-full" />
+            )}
+
+            {isOnline && playerStatus === "loading" && !playerError && (
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 text-slate-300 text-xs">
+                <RefreshCw size={18} className="animate-spin text-teal-400" />
+                <span>Loading {providerLabel} player…</span>
+              </div>
+            )}
+
+            {isOnline && playerStatus === "stuck" && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center bg-slate-950/95 text-slate-200 text-xs">
+                <AlertTriangle size={20} className="text-amber-400" />
+                <div className="space-y-1 max-w-xs">
+                  <p className="font-bold text-slate-100">
+                    {providerLabel} player didn&apos;t load
+                  </p>
+                  <p className="font-sans text-[11px] text-slate-400">
+                    Returning to a suspended tab or a network blip can stall embeds.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (provider === "youtube" && !window.YT?.Player) {
+                        resetYouTubeIframeApi();
+                      } else if (provider === "soundcloud" && !window.SC?.Widget) {
+                        resetSoundCloudWidgetApi();
+                      }
+                      void onPlayerError(null);
+                      setRetryCount((c) => c + 1);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-white text-[11px] font-bold uppercase"
+                  >
+                    <RefreshCw size={12} />
+                    Reload Player
+                  </button>
+                  {safeSourceUrl && (
+                    <a
+                      href={safeSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[11px] font-bold uppercase"
+                    >
+                      Open {providerLabel} <ExternalLink size={11} />
+                    </a>
+                  )}
+                </div>
+              </div>
             )}
           </div>
 
