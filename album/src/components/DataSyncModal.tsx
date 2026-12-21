@@ -65,7 +65,7 @@ interface DataSyncModalProps {
   onReconnectFile: () => Promise<void>;
   onUnlinkFile: () => Promise<void>;
   onSyncFromDisk: (mode: "merge" | "replace") => Promise<MergeSummary | null>;
-  onSyncToDisk: () => Promise<void>;
+  onSyncToDisk: () => Promise<boolean>;
   onCleanOrphanedAlbums: () => Promise<number>;
   onClearLibrary: () => Promise<void>;
 }
@@ -315,8 +315,12 @@ export function DataSyncModal({
                         type="button"
                         onClick={() =>
                           runAction(async () => {
-                            await onSyncFromDisk("merge");
-                            setStatusMsg("Loaded external edits from disk.");
+                            const summary = await onSyncFromDisk("merge");
+                            setStatusMsg(
+                              summary && summary.historyAdded > 0
+                                ? `Loaded external edits (+${summary.albumsAdded} albums, +${summary.historyAdded} history).`
+                                : "Loaded external edits from disk.",
+                            );
                           })
                         }
                         className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase shrink-0"
@@ -331,8 +335,12 @@ export function DataSyncModal({
                       type="button"
                       onClick={() =>
                         runAction(async () => {
-                          await onSyncFromDisk("merge");
-                          setStatusMsg("Merged disk file into IndexedDB.");
+                          const summary = await onSyncFromDisk("merge");
+                          setStatusMsg(
+                            summary && summary.historyAdded > 0
+                              ? `Merged disk file into IndexedDB (+${summary.historyAdded} history).`
+                              : "Merged disk file into IndexedDB.",
+                          );
                         })
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
@@ -344,8 +352,12 @@ export function DataSyncModal({
                       type="button"
                       onClick={() =>
                         runAction(async () => {
-                          await onSyncToDisk();
-                          setStatusMsg("Saved current library to disk file.");
+                          const saved = await onSyncToDisk();
+                          setStatusMsg(
+                            saved
+                              ? "Saved current library to disk file."
+                              : "Save paused: disk file changed externally. Reload from disk first to avoid overwriting newer edits.",
+                          );
                         })
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold border border-teal-400"
@@ -388,7 +400,7 @@ export function DataSyncModal({
                         const summary = await onLinkExistingFile();
                         setStatusMsg(
                           summary
-                            ? `Linked & merged (+${summary.albumsAdded} albums, +${summary.playlistsAdded} playlists).`
+                            ? `Linked & merged (+${summary.albumsAdded} albums, +${summary.playlistsAdded} playlists${summary.historyAdded > 0 ? `, +${summary.historyAdded} history` : ""}).`
                             : "Linked existing file.",
                         );
                       })

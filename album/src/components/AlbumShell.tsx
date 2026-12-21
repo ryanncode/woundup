@@ -172,6 +172,7 @@ export function AlbumShell({
         onDeleteSavedQuery={store.deleteSavedTagQuery}
         onOpenNewPlaylist={openNewPlaylist}
         onOpenQuickAdd={openNewAlbum}
+        onAddDefaultPlaylist={(plId) => void store.addDefaultPlaylist(plId)}
         onReorderPlaylists={(orderedIds) =>
           void store.reorderPlaylists(orderedIds)
         }

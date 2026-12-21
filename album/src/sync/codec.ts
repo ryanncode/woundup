@@ -612,8 +612,21 @@ export function mergeLibraries(
   let historyAdded = 0;
   if (options?.includeIncomingHistory && incoming.playbackHistory) {
     for (const ev of incoming.playbackHistory) {
-      if (!historyMap.has(ev.id)) historyAdded += 1;
-      historyMap.set(ev.id, ev);
+      const existing = historyMap.get(ev.id);
+      if (!existing) {
+        historyAdded += 1;
+        historyMap.set(ev.id, ev);
+        continue;
+      }
+      // Prefer the more complete/longer session so syncing never regresses progress
+      const incomingBetter =
+        (ev.completed && !existing.completed) ||
+        (ev.completed === existing.completed &&
+          (ev.durationPlayedSeconds || 0) >
+            (existing.durationPlayedSeconds || 0));
+      if (incomingBetter) {
+        historyMap.set(ev.id, ev);
+      }
     }
   }
 

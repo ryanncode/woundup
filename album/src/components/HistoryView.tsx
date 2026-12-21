@@ -1,13 +1,88 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { CheckCircle2, Clock, History, Play, Trash2 } from "lucide-react";
+import { Calendar, CheckCircle2, Clock, History, Play, Trash2 } from "lucide-react";
+import {
+  computeHistoryBreakdowns,
+  type BreakdownCountItem,
+  type HistoryBreakdownPeriod,
+} from "../rotation/historyStats";
 import type {
   AlbumRecord,
   GenrePlaylist,
   PlaybackEvent,
 } from "../types/schema";
 import { formatDuration } from "./shared";
+
+const DEFAULT_BREAKDOWN_LIMIT = 6;
+
+function BreakdownList({
+  title,
+  items,
+  prefix = "",
+  expanded,
+  onToggleExpand,
+}: {
+  title: string;
+  items: BreakdownCountItem[];
+  prefix?: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+}) {
+  const maxSessions = items[0]?.sessions ?? 1;
+  const visible = expanded ? items : items.slice(0, DEFAULT_BREAKDOWN_LIMIT);
+
+  return (
+    <div className="bg-slate-950/70 border border-slate-800 rounded p-3 space-y-2 min-w-0">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          {title} ({items.length})
+        </span>
+        {items.length > DEFAULT_BREAKDOWN_LIMIT && (
+          <button
+            type="button"
+            onClick={onToggleExpand}
+            className="text-[10px] text-teal-400 hover:underline"
+          >
+            {expanded ? "Show less" : `Show all (${items.length})`}
+          </button>
+        )}
+      </div>
+
+      {items.length === 0 ? (
+        <div className="text-[11px] text-slate-500">None logged</div>
+      ) : (
+        <div className="space-y-1.5">
+          {visible.map((item) => {
+            const widthPct = Math.max(
+              6,
+              Math.round((item.sessions / maxSessions) * 100),
+            );
+            return (
+              <div key={item.key} className="space-y-0.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-200 truncate">
+                    {prefix}
+                    {item.label}
+                  </span>
+                  <span className="text-slate-400 shrink-0 tabular-nums">
+                    {item.sessions}× · {formatDuration(item.totalSeconds)}
+                  </span>
+                </div>
+                <div className="h-1 w-full bg-slate-900 rounded overflow-hidden">
+                  <div
+                    className="h-full bg-teal-600/80 rounded"
+                    style={{ width: `${widthPct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface HistoryViewProps {
   history: PlaybackEvent[];
@@ -26,6 +101,12 @@ export function HistoryView({
 }: HistoryViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [nowMs] = useState(() => Date.now());
+  const [breakdownMode, setBreakdownMode] = useState<
+    HistoryBreakdownPeriod | "off"
+  >("monthly");
+  const [expandedPeriods, setExpandedPeriods] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const albumMap = useMemo(
     () => new Map(albums.map((a) => [a.id, a])),
@@ -71,6 +152,20 @@ export function HistoryView({
       completionPct,
     };
   }, [history, albums, albumMap, nowMs]);
+
+  const breakdowns = useMemo(() => {
+    if (breakdownMode === "off") return [];
+    return computeHistoryBreakdowns(history, albums, playlists, breakdownMode);
+  }, [history, albums, playlists, breakdownMode]);
+
+  function toggleExpandedKey(expandKey: string) {
+    setExpandedPeriods((prev) => {
+      const next = new Set(prev);
+      if (next.has(expandKey)) next.delete(expandKey);
+      else next.add(expandKey);
+      return next;
+    });
+  }
 
   return (
     <div className="space-y-5 font-mono">
@@ -174,6 +269,108 @@ export function HistoryView({
           </div>
         </div>
       </div>
+
+      {/* Monthly / Yearly Breakdowns */}
+      {history.length > 0 && (
+        <section className="bg-slate-900/90 border border-slate-800 rounded p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-widest text-teal-400 flex items-center gap-1.5">
+              <Calendar size={14} />
+              Timeframe Breakdowns
+            </h2>
+            <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800">
+              {(["monthly", "yearly", "off"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setBreakdownMode(mode)}
+                  className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase transition-colors ${
+                    breakdownMode === mode
+                      ? "bg-slate-800 text-teal-300"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {mode === "off" ? "Hide" : mode}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {breakdownMode !== "off" && (
+            <div className="space-y-3">
+              {breakdowns.map((period) => (
+                <div
+                  key={period.periodKey}
+                  className="bg-slate-900 border border-slate-800 rounded p-3.5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-black text-slate-100 uppercase tracking-tight">
+                      {period.label}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums">
+                      <span>
+                        <strong className="text-slate-200">
+                          {period.sessions}
+                        </strong>{" "}
+                        session{period.sessions === 1 ? "" : "s"}
+                      </span>
+                      <span>
+                        <strong className="text-teal-300">
+                          {period.completed}
+                        </strong>{" "}
+                        completed
+                      </span>
+                      <span>
+                        <strong className="text-slate-200">
+                          {period.uniqueAlbums}
+                        </strong>{" "}
+                        unique
+                      </span>
+                      <span>
+                        <strong className="text-slate-200">
+                          {formatDuration(period.totalSeconds)}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <BreakdownList
+                      title="Playlists"
+                      items={period.playlists}
+                      expanded={expandedPeriods.has(
+                        `${period.periodKey}:playlists`,
+                      )}
+                      onToggleExpand={() =>
+                        toggleExpandedKey(`${period.periodKey}:playlists`)
+                      }
+                    />
+                    <BreakdownList
+                      title="Artists"
+                      items={period.artists}
+                      expanded={expandedPeriods.has(
+                        `${period.periodKey}:artists`,
+                      )}
+                      onToggleExpand={() =>
+                        toggleExpandedKey(`${period.periodKey}:artists`)
+                      }
+                    />
+                    <BreakdownList
+                      title="Tags"
+                      items={period.tags}
+                      prefix="#"
+                      expanded={expandedPeriods.has(`${period.periodKey}:tags`)}
+                      onToggleExpand={() =>
+                        toggleExpandedKey(`${period.periodKey}:tags`)
+                      }
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* History Rows */}
       {history.length === 0 ? (

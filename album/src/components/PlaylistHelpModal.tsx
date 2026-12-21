@@ -1,7 +1,45 @@
 "use client";
 
-import { useEffect } from "react";
-import { HelpCircle, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Copy, HelpCircle, X } from "lucide-react";
+
+const PLAYLIST_GUIDE_MARKDOWN = `# Playlist Building Guide
+
+## Sweet-Spot Size & Subsections
+
+Assuming roughly **45 min per album** (60 min per mix), aim for a pool large enough for interesting orderings without burying albums you want to revisit.
+
+| Playlist Size | Albums | Subsections | Cycle (~2/day) | Best For |
+| --- | --- | --- | --- | --- |
+| Focused Crate | 12–20 | 2–3 (5–8 ea) | ~1–2 weeks | Tight mood/scene pools where repeats are welcome. |
+| Core Rotation | 25–50 | 4–6 (5–12 ea) | ~2–4 weeks | Best balance for arcs, drift, Weighted A/B, and 3h–9h sessions. |
+| Deep Archive | 60–100 | 6–8 (8–15 ea) | ~1–2 months | Broad genres; play by subsection or Filter Part to stay focused. |
+
+Past ~100 albums, split into separate mood, tempo, or sub-genre playlists so played records actually come back around. Keep subsections distinct by listening function (e.g., *Opener / Warm-Up*, *Daily Anthems*, *Storytelling*, *Late-Night Drift*), and leave **Back Catalogue** at the end for overflow or unsorted finds.
+
+## Rotation Modes & Session Length
+
+### Ordered / Arc Modes
+- **Energy Arc / Ramp:** uses \`energy\` (1–5), \`valence\` (1–5), and roles (\`opener\`, \`peak\`, \`closer\`). Mix low, mid, and high energy records.
+- **Sonic Drift:** chains shared \`textures\`, \`moods\`, \`pace\`, \`label\`, \`origin\`, \`producers\`, and \`influences\`.
+- **Chronological:** follows release \`year\` (spans eras evenly inside capped sessions).
+- **Sequential:** honors your exact drag order with no artist reordering.
+
+### Discovery / Radio Modes
+- **Shuffle:** weights away from recent plays and remembers completed albums per playlist across reloads (reset via \`Cycle X/Y\`).
+- **Longest Unplayed / Least Played:** surfaces neglected records first; incomplete skips under 5 min don't trigger cooldown.
+- **Weighted A/B:** interleaves tiers — roughly **20% Heavy** (anchors), **55% Medium**, and **25% Deep** cuts.
+
+**Session Time (1.5h–18h / Full):** shapes only the current listening block (~4 albums at 3h, ~8 at 6h, ~16 at 12h). Short blocks (<= 3h) transition across energy/eras faster, alert you at the top when finished, and auto-switch to shuffle over the rest of the view.
+
+## Other Playlist Settings
+
+- **Time Slot & Season:** Optional context labels for sidebar filtering and the *Right Now* preset. Leave unset for anytime playlists.
+- **Tags & Description:** Add concise lowercase tags for fast cross-playlist filtering. Notes render as full-width Markdown beneath the title.
+- **Artist Variety:** All non-Sequential queues automatically separate back-to-back albums by the same artist; mixing artists across subsections helps most.
+- **Single-Playlist YAML / JSON:** Inside *Edit Playlist*, use the \`YAML / JSON\` tab to export or import just that playlist when batch-enriching metadata with an AI or IDE.
+- **Incremental Metadata:** You don't need every field on day one. Start with playable URLs, \`year\`, \`energy\`, and tier/role; fill \`label\`, \`origin\`, \`producers\`, \`influences\`, and \`moods\` over time.
+`;
 
 interface PlaylistHelpModalProps {
   open: boolean;
@@ -9,6 +47,30 @@ interface PlaylistHelpModalProps {
 }
 
 export function PlaylistHelpModal({ open, onClose }: PlaylistHelpModalProps) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopyMarkdown() {
+    try {
+      await navigator.clipboard.writeText(PLAYLIST_GUIDE_MARKDOWN);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = PLAYLIST_GUIDE_MARKDOWN;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand("copy");
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+  }
+
   useEffect(() => {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -43,14 +105,25 @@ export function PlaylistHelpModal({ open, onClose }: PlaylistHelpModalProps) {
               Playlist Building Guide
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-600"
-          >
-            <X size={16} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopyMarkdown()}
+              title="Copy this guide as Markdown"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 hover:border-teal-500/60 text-[11px] font-bold uppercase text-teal-300 transition-colors"
+            >
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? "Copied" : "Copy as Markdown"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-white hover:border-slate-600"
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 space-y-5 text-xs leading-relaxed">

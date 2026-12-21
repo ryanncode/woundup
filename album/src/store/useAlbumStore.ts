@@ -289,6 +289,7 @@ interface AlbumStoreState {
     id: string,
     options?: { removeOrphanedAlbums?: boolean },
   ) => Promise<void>;
+  addDefaultPlaylist: (playlistId: string) => Promise<boolean>;
   reorderPlaylists: (orderedIds: string[]) => Promise<void>;
   addAlbumToPlaylist: (
     playlistId: string,
@@ -446,6 +447,7 @@ interface AlbumStoreState {
     doc: LibraryDocument,
     mode: "merge" | "replace",
     includeIncomingHistory?: boolean,
+    skipAutoSync?: boolean,
   ) => Promise<MergeSummary>;
   importSinglePlaylistDocument: (
     targetPlaylistId: string,
@@ -457,7 +459,7 @@ interface AlbumStoreState {
   reconnectDiskFile: () => Promise<void>;
   unlinkDiskFile: () => Promise<void>;
   syncFromDisk: (mode?: "merge" | "replace") => Promise<MergeSummary | null>;
-  syncToDisk: () => Promise<void>;
+  syncToDisk: (options?: { force?: boolean }) => Promise<boolean>;
   checkDiskForExternalChanges: () => Promise<boolean>;
 }
 
@@ -519,7 +521,13 @@ function scheduleAutoDiskSync(
   reason: "library" | "history",
 ) {
   const state = get();
-  if (!state.linkedFileHandle || state.diskNeedsReconnect) return;
+  if (
+    !state.linkedFileHandle ||
+    state.diskNeedsReconnect ||
+    state.diskModifiedExternally
+  ) {
+    return;
+  }
   if (!state.syncMeta.autoSyncOnSave) return;
   if (reason === "history" && !state.settings.includeHistoryInSyncFile) return;
 
@@ -1044,6 +1052,46 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       await deleteAlbumRecords(removedAlbumIds);
     }
     scheduleAutoDiskSync(get, "library");
+  },
+
+  addDefaultPlaylist: async (playlistId) => {
+    const defaults = buildDefaultLibrary();
+    const target = defaults.playlists.find((p) => p.id === playlistId);
+    if (!target) return false;
+
+    const state = get();
+    if (state.playlists.some((p) => p.id === playlistId)) {
+      set({
+        syncNotice: `"${target.name}" is already in your library.`,
+      });
+      return false;
+    }
+
+    const existingAlbumIds = new Set(state.albums.map((a) => a.id));
+    const targetAlbumIdSet = new Set(target.albumIds);
+    const missingAlbums = defaults.albums.filter(
+      (a) => targetAlbumIdSet.has(a.id) && !existingAlbumIds.has(a.id),
+    );
+
+    const nextAlbums = [...state.albums, ...missingAlbums];
+    const nextPlaylists = [...state.playlists, target];
+
+    set({
+      albums: nextAlbums,
+      playlists: nextPlaylists,
+      selectedPlaylistId: target.id,
+      activeView: "playlist",
+      syncNotice: `Added default playlist "${target.name}" (${target.albumIds.length} albums).`,
+    });
+    persistUiNavigation("playlist", target.id);
+
+    await Promise.all([
+      ...missingAlbums.map((alb) => putAlbum(alb)),
+      putPlaylist(target),
+      savePlaylistOrderToDb(nextPlaylists.map((p) => p.id)),
+    ]);
+    scheduleAutoDiskSync(get, "library");
+    return true;
   },
 
   reorderPlaylists: async (orderedIds) => {
@@ -2413,6 +2461,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     doc,
     mode,
     includeIncomingHistory = false,
+    skipAutoSync = false,
   ) => {
     const state = get();
     const merged = mergeLibraries(
@@ -2456,7 +2505,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     });
     await savePlaylistOrderToDb(merged.playlists.map((p) => p.id));
 
-    scheduleAutoDiskSync(get, "library");
+    if (!skipAutoSync) {
+      scheduleAutoDiskSync(get, "library");
+    }
     return merged.summary;
   },
 
@@ -2516,10 +2567,14 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
     if (trimmed) {
       const parsed = parseLibraryText(trimmed, format);
+      const hasIncomingHistory = Boolean(
+        parsed.document.playbackHistory?.length,
+      );
       summary = await get().importLibraryDocument(
         parsed.document,
         "merge",
-        false,
+        hasIncomingHistory,
+        true,
       );
     }
 
@@ -2608,6 +2663,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   unlinkDiskFile: async () => {
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
     set({
       linkedFileHandle: null,
       diskNeedsReconnect: false,
@@ -2619,6 +2678,10 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   syncFromDisk: async (mode = "merge") => {
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
     const handle = get().linkedFileHandle;
     if (!handle) return null;
     const granted = await ensureFilePermission(handle, "readwrite");
@@ -2628,10 +2691,18 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     }
     const { text, lastModified, format, name } = await readLibraryFile(handle);
     const parsed = parseLibraryText(text, format);
+    const hasIncomingHistory = Boolean(
+      parsed.document.playbackHistory?.length,
+    );
+    const shouldIncludeHistory =
+      hasIncomingHistory &&
+      (mode === "replace" ? get().settings.includeHistoryInSyncFile : true);
+
     const summary = await get().importLibraryDocument(
       parsed.document,
       mode,
-      false,
+      shouldIncludeHistory,
+      true,
     );
 
     const nextMeta: SyncMetadata = {
@@ -2640,19 +2711,41 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       lastSyncedAt: new Date().toISOString(),
       lastFileModifiedMs: lastModified,
     };
+    const historySuffix =
+      summary.historyAdded > 0 ? `, +${summary.historyAdded} history` : "";
     set({
       syncMeta: nextMeta,
       diskModifiedExternally: false,
-      syncNotice: `Loaded disk changes from "${name}" (+${summary.albumsAdded} albums, ${summary.albumsUpdated} updated).`,
+      syncNotice: `Loaded disk changes from "${name}" (+${summary.albumsAdded} albums, ${summary.albumsUpdated} updated${historySuffix}).`,
     });
     await saveSyncMetaToDb(nextMeta);
     return summary;
   },
 
-  syncToDisk: async () => {
+  syncToDisk: async (options) => {
     const state = get();
     const handle = state.linkedFileHandle;
-    if (!handle) return;
+    if (!handle) return false;
+
+    // Guard against overwriting newer external edits (e.g. from Syncthing or IDE)
+    if (!options?.force && state.syncMeta.lastFileModifiedMs !== undefined) {
+      const check = await checkDiskFileModified(
+        handle,
+        state.syncMeta.lastFileModifiedMs,
+      );
+      if (check.modified) {
+        if (autoSyncTimer) {
+          clearTimeout(autoSyncTimer);
+          autoSyncTimer = null;
+        }
+        set({
+          diskModifiedExternally: true,
+          syncNotice: `Paused disk save: "${handle.name}" changed externally. Click "Load Disk Changes" first to avoid overwriting newer edits.`,
+        });
+        return false;
+      }
+    }
+
     const doc = buildLibraryDocument({
       albums: state.albums,
       playlists: state.playlists,
@@ -2674,6 +2767,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       diskModifiedExternally: false,
     });
     await saveSyncMetaToDb(nextMeta);
+    return true;
   },
 
   checkDiskForExternalChanges: async () => {

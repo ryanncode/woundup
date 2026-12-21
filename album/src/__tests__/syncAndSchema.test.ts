@@ -368,4 +368,69 @@ playlists:
     expect(warnings).toEqual([]);
     expect(document.playlists[0].season).toBe("autumn");
   });
+
+  it("merges duplicate playback history IDs by keeping the more complete/longer session", () => {
+    const merged = mergeLibraries(
+      {
+        albums: [],
+        playlists: [],
+        savedQueries: [],
+        history: [
+          {
+            id: "ev_shared_1",
+            albumId: "yt:a1",
+            startedAt: "2026-12-20T12:00:00.000Z",
+            durationPlayedSeconds: 600,
+            completed: false,
+          },
+          {
+            id: "ev_shared_2",
+            albumId: "yt:a2",
+            startedAt: "2026-12-20T13:00:00.000Z",
+            durationPlayedSeconds: 1800,
+            completed: true,
+          },
+        ],
+      },
+      {
+        version: 1,
+        updatedAt: "2026-12-20T14:00:00.000Z",
+        albums: [],
+        playlists: [],
+        playbackHistory: [
+          {
+            id: "ev_shared_1",
+            albumId: "yt:a1",
+            startedAt: "2026-12-20T12:00:00.000Z",
+            durationPlayedSeconds: 2400,
+            completed: true,
+          },
+          {
+            id: "ev_shared_2",
+            albumId: "yt:a2",
+            startedAt: "2026-12-20T13:00:00.000Z",
+            durationPlayedSeconds: 300,
+            completed: false,
+          },
+          {
+            id: "ev_new",
+            albumId: "yt:a3",
+            startedAt: "2026-12-20T14:00:00.000Z",
+            durationPlayedSeconds: 900,
+            completed: false,
+          },
+        ],
+      },
+      "merge",
+      { includeIncomingHistory: true },
+    );
+
+    expect(merged.summary.historyAdded).toBe(1);
+    expect(merged.history).toHaveLength(3);
+    expect(merged.history.find((h) => h.id === "ev_shared_1")?.completed).toBe(true);
+    expect(merged.history.find((h) => h.id === "ev_shared_2")?.completed).toBe(true);
+    expect(
+      merged.history.find((h) => h.id === "ev_shared_2")?.durationPlayedSeconds,
+    ).toBe(1800);
+  });
 });

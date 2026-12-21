@@ -9,6 +9,7 @@ import {
   HelpCircle,
   History,
   Layers,
+  Library,
   PanelLeftClose,
   Play,
   Plus,
@@ -34,6 +35,7 @@ import {
 } from "../rotation/filter";
 import { getCurrentContextSlots } from "../rotation/scheduler";
 import type { ActiveView } from "../store/useAlbumStore";
+import { DefaultPlaylistsModal } from "./DefaultPlaylistsModal";
 import { PlaylistHelpModal } from "./PlaylistHelpModal";
 import {
   isAlbumPlayable,
@@ -85,6 +87,7 @@ interface PlaylistSidebarProps {
   onDeleteSavedQuery: (queryId: string) => void;
   onOpenNewPlaylist: () => void;
   onOpenQuickAdd: () => void;
+  onAddDefaultPlaylist?: (playlistId: string) => void;
   onReorderPlaylists?: (orderedIds: string[]) => void;
   installPromptAvailable?: boolean;
   onPromptInstall?: () => void;
@@ -111,6 +114,7 @@ export function PlaylistSidebar({
   onDeleteSavedQuery,
   onOpenNewPlaylist,
   onOpenQuickAdd,
+  onAddDefaultPlaylist,
   onReorderPlaylists,
   installPromptAvailable,
   onPromptInstall,
@@ -124,7 +128,12 @@ export function PlaylistSidebar({
     EMPTY_PLAYLIST_FILTER,
   );
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [defaultsOpen, setDefaultsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const existingPlaylistIds = useMemo(
+    () => new Set(playlists.map((p) => p.id)),
+    [playlists],
+  );
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [playlistDrag, setPlaylistDrag] = useState<{
@@ -472,30 +481,33 @@ export function PlaylistSidebar({
 
           {/* Single Unified Playlists Section + Dynamic Filters */}
           <div className="space-y-2">
-            <div className="px-1 flex items-center justify-between gap-1.5">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Playlists
-                </span>
-                <span className="text-[10px] text-slate-400">
-                  {activeFilterCount > 0
-                    ? `${filteredPlaylists.length}/${playlists.length}`
-                    : playlists.length}
-                </span>
-              </div>
+            <div className="px-1 space-y-1.5">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                    Playlists
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {activeFilterCount > 0
+                      ? `${filteredPlaylists.length}/${playlists.length}`
+                      : playlists.length}
+                  </span>
+                </div>
 
-              <div className="flex items-center gap-1 shrink-0">
                 {playlists.length > 0 && activeFilterCount > 0 && (
                   <button
                     type="button"
                     onClick={resetPlaylistFilters}
                     title="Show full playlist list"
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[10px] font-bold uppercase text-teal-200 transition-colors"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[10px] font-bold uppercase text-teal-200 transition-colors shrink-0"
                   >
                     <RotateCcw size={10} />
                     All ({playlists.length})
                   </button>
                 )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
                 {playlists.length > 0 && (
                   <button
                     type="button"
@@ -508,6 +520,17 @@ export function PlaylistSidebar({
                   >
                     <SlidersHorizontal size={10} />
                     Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+                  </button>
+                )}
+                {onAddDefaultPlaylist && (
+                  <button
+                    type="button"
+                    onClick={() => setDefaultsOpen(true)}
+                    title="Browse and re-add built-in default playlists"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold uppercase bg-slate-950 border-slate-800 text-slate-400 hover:text-teal-300 hover:border-teal-500/60 transition-colors"
+                  >
+                    <Library size={10} />
+                    Defaults
                   </button>
                 )}
                 <button
@@ -980,6 +1003,14 @@ export function PlaylistSidebar({
           </div>
         </div>
       </aside>
+      {onAddDefaultPlaylist && (
+        <DefaultPlaylistsModal
+          open={defaultsOpen}
+          existingPlaylistIds={existingPlaylistIds}
+          onAddDefaultPlaylist={onAddDefaultPlaylist}
+          onClose={() => setDefaultsOpen(false)}
+        />
+      )}
       <PlaylistHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </>
   );

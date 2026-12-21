@@ -12,6 +12,9 @@ const dbMocks = vi.hoisted(() => ({
   loadFileHandleFromDb: vi.fn(async () => null),
   replaceLibraryCollections: vi.fn(async () => {}),
   markDefaultsSeeded: vi.fn(async () => {}),
+  putAlbum: vi.fn(async () => {}),
+  putPlaylist: vi.fn(async () => {}),
+  savePlaylistOrderToDb: vi.fn(async () => {}),
 }));
 
 vi.mock("../db/indexedDb", async () => {
@@ -24,6 +27,9 @@ vi.mock("../db/indexedDb", async () => {
     loadFileHandleFromDb: dbMocks.loadFileHandleFromDb,
     replaceLibraryCollections: dbMocks.replaceLibraryCollections,
     markDefaultsSeeded: dbMocks.markDefaultsSeeded,
+    putAlbum: dbMocks.putAlbum,
+    putPlaylist: dbMocks.putPlaylist,
+    savePlaylistOrderToDb: dbMocks.savePlaylistOrderToDb,
   };
 });
 
@@ -218,5 +224,50 @@ describe("first-run default seeding in useAlbumStore.hydrate", () => {
     expect(state.albums[0].title).toBe("Existing Album");
     expect(dbMocks.replaceLibraryCollections).not.toHaveBeenCalled();
     expect(dbMocks.markDefaultsSeeded).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-adds a missing default playlist while preserving edits to shared albums", async () => {
+    const defaults = buildDefaultLibrary();
+    const soundOfSilver = defaults.albums.find(
+      (a) => a.artist === "LCD Soundsystem" && a.title === "Sound of Silver",
+    )!;
+    const editedShared = {
+      ...soundOfSilver,
+      notes: "Custom user note kept intact",
+    };
+
+    useAlbumStore.setState({
+      hydrated: true,
+      albums: [editedShared],
+      playlists: [],
+      savedQueries: [],
+      history: [],
+      settings: { ...DEFAULT_ALBUM_SETTINGS },
+      activeView: "all",
+      selectedPlaylistId: null,
+    });
+
+    const added = await useAlbumStore
+      .getState()
+      .addDefaultPlaylist("pl_default_03_dance");
+    expect(added).toBe(true);
+
+    const state = useAlbumStore.getState();
+    expect(state.playlists.map((p) => p.id)).toEqual(["pl_default_03_dance"]);
+    expect(state.selectedPlaylistId).toBe("pl_default_03_dance");
+    expect(state.activeView).toBe("playlist");
+    expect(state.albums).toHaveLength(16);
+    expect(state.albums.find((a) => a.id === soundOfSilver.id)?.notes).toBe(
+      "Custom user note kept intact",
+    );
+    expect(dbMocks.putPlaylist).toHaveBeenCalledTimes(1);
+    expect(dbMocks.putAlbum).toHaveBeenCalledTimes(15);
+
+    // Duplicate re-add is skipped cleanly
+    const addedAgain = await useAlbumStore
+      .getState()
+      .addDefaultPlaylist("pl_default_03_dance");
+    expect(addedAgain).toBe(false);
+    expect(useAlbumStore.getState().playlists).toHaveLength(1);
   });
 });
