@@ -81,12 +81,12 @@ interface PlayerDockProps {
   onQuickStartContext?: () => void;
 }
 
-function buildPlayerOptions(
+function loadAlbumSource(
+  player: YTPlayerInstance,
   album: AlbumRecord,
-  startTrackIndex: number,
-  startSeconds: number,
-  events: YTPlayerOptions["events"],
-): YTPlayerOptions | null {
+  startTrackIndex = 0,
+  startSeconds = 0,
+): boolean {
   const startSec = Math.max(0, Math.floor(startSeconds));
   const startIdx = Math.max(0, Math.floor(startTrackIndex));
 
@@ -94,42 +94,24 @@ function buildPlayerOptions(
     album.youtubePlaylistId &&
     isValidYouTubePlaylistId(album.youtubePlaylistId)
   ) {
-    return {
-      width: "100%",
-      height: "100%",
-      playerVars: {
-        autoplay: 1,
-        playsinline: 1,
-        rel: 0,
-        modestbranding: 1,
-        origin: window.location.origin,
-        listType: "playlist",
-        list: album.youtubePlaylistId.trim(),
-        ...(startIdx > 0 ? { index: startIdx } : {}),
-        ...(startSec > 0 ? { start: startSec } : {}),
-      },
-      events,
-    };
+    player.loadPlaylist({
+      list: album.youtubePlaylistId.trim(),
+      listType: "playlist",
+      index: startIdx,
+      startSeconds: startSec,
+    });
+    return true;
   }
 
   if (album.youtubeVideoId && isValidYouTubeVideoId(album.youtubeVideoId)) {
-    return {
-      width: "100%",
-      height: "100%",
+    player.loadVideoById({
       videoId: album.youtubeVideoId.trim(),
-      playerVars: {
-        autoplay: 1,
-        playsinline: 1,
-        rel: 0,
-        modestbranding: 1,
-        origin: window.location.origin,
-        ...(startSec > 0 ? { start: startSec } : {}),
-      },
-      events,
-    };
+      startSeconds: startSec,
+    });
+    return true;
   }
 
-  return null;
+  return false;
 }
 
 export function PlayerDock({
@@ -172,18 +154,30 @@ export function PlayerDock({
     startedAtMs: number;
   } | null>(null);
   const readyRef = useRef(false);
+  const autoRetriedSessionRef = useRef<string | null>(null);
   const verifiedRef = useRef<Set<string>>(new Set());
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [expandedVideo, setExpandedVideo] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [useNoCookie, setUseNoCookie] = useState(false);
+  const [stalledState, setStalledState] = useState<{
+    key: string | null;
+    state: "buffering" | "unstarted";
+  } | null>(null);
   const [loadState, setLoadState] = useState<{
     key: string | null;
     status: "loading" | "ready" | "stuck";
   }>({ key: null, status: "loading" });
 
   const sessionKey = currentAlbum ? `${currentAlbum.id}::${playbackNonce}` : null;
-  const effectiveSessionKey = sessionKey ? `${sessionKey}::r${retryCount}` : null;
+  const effectiveSessionKey = sessionKey
+    ? `${sessionKey}::r${retryCount}::${useNoCookie ? "nc" : "std"}`
+    : null;
+  const activeStalledState =
+    effectiveSessionKey && stalledState?.key === effectiveSessionKey
+      ? stalledState.state
+      : null;
   const playerStatus: "loading" | "ready" | "stuck" =
     !effectiveSessionKey || !isOnline
       ? "ready"
@@ -228,7 +222,9 @@ export function PlayerDock({
     [albums],
   );
 
-  // Mount a fresh YouTube IFrame Player per playback session so switching playlists/albums never hits stale YT playlist queues
+  // Mount a fresh YT.Player per sessionKey (so switching playlists/albums never lags behind),
+  // and load the playlist/video inside onReady via loadPlaylist()/loadVideoById() instead of
+  // /embed/videoseries, which can crash with "videoDetails is null" in Firefox.
   useEffect(() => {
     if (!effectiveSessionKey || !isOnline || provider !== "youtube") return;
     const hostEl = hostRef.current;
@@ -236,13 +232,64 @@ export function PlayerDock({
     const targetAlbum = initialCb.currentAlbum;
     if (!hostEl || !targetAlbum) return;
 
+    const hasValidSource =
+      (targetAlbum.youtubePlaylistId &&
+        isValidYouTubePlaylistId(targetAlbum.youtubePlaylistId)) ||
+      (targetAlbum.youtubeVideoId &&
+        isValidYouTubeVideoId(targetAlbum.youtubeVideoId));
+
+    if (!hasValidSource) {
+      setLoadState({ key: effectiveSessionKey, status: "ready" });
+      void initialCb.onPlayerError("Invalid YouTube playlist or video ID.", 2);
+      return;
+    }
+
     let disposed = false;
     let localPlayer: YTPlayerInstance | null = null;
+    let lastYtState: number = YTPlayerState.UNSTARTED;
     let readyWatchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       if (!disposed && !readyRef.current) {
         setLoadState({ key: effectiveSessionKey, status: "stuck" });
       }
     }, 12_000);
+    let playbackWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+    const clearPlaybackWatchdog = () => {
+      if (playbackWatchdog) {
+        clearTimeout(playbackWatchdog);
+        playbackWatchdog = null;
+      }
+      if (!disposed) {
+        setStalledState((prev) =>
+          prev?.key === effectiveSessionKey ? null : prev,
+        );
+      }
+    };
+
+    const schedulePlaybackWatchdog = () => {
+      clearPlaybackWatchdog();
+      playbackWatchdog = setTimeout(() => {
+        if (disposed) return;
+        if (
+          lastYtState === YTPlayerState.UNSTARTED ||
+          lastYtState === YTPlayerState.BUFFERING
+        ) {
+          // Automatically retry once per album session before surfacing a stall banner
+          if (sessionKey && autoRetriedSessionRef.current !== sessionKey) {
+            autoRetriedSessionRef.current = sessionKey;
+            setRetryCount((c) => c + 1);
+            return;
+          }
+          setStalledState({
+            key: effectiveSessionKey,
+            state:
+              lastYtState === YTPlayerState.BUFFERING
+                ? "buffering"
+                : "unstarted",
+          });
+        }
+      }, 10_000);
+    };
 
     const markReady = () => {
       if (readyWatchdog) {
@@ -254,80 +301,95 @@ export function PlayerDock({
       }
     };
 
-    const options = buildPlayerOptions(
-      targetAlbum,
-      initialCb.resumeTrackIndex,
-      initialCb.resumeTimeSeconds,
-      {
-        onReady: (ev) => {
-          if (disposed) return;
-          readyRef.current = true;
-          markReady();
-          try {
-            const state = ev.target.getPlayerState();
-            if (
-              state !== YTPlayerState.PLAYING &&
-              state !== YTPlayerState.BUFFERING
-            ) {
-              ev.target.playVideo();
-            }
-          } catch {
-            // ignore autoplay gesture restrictions
-          }
-        },
-        onStateChange: (ev) => {
-          if (disposed) return;
-          markReady();
-          const cb = callbacksRef.current;
-          if (endTimerRef.current) {
-            clearTimeout(endTimerRef.current);
-            endTimerRef.current = null;
-          }
+    const origin =
+      typeof window !== "undefined" &&
+      window.location.origin &&
+      window.location.origin !== "null"
+        ? window.location.origin
+        : "";
 
-          if (ev.data === YTPlayerState.PLAYING) {
-            cb.onPlayStateChange(true);
-            void cb.onPlayerError(null);
-            const activeAlb = cb.currentAlbum;
-            if (activeAlb && !verifiedRef.current.has(activeAlb.id)) {
-              verifiedRef.current.add(activeAlb.id);
-              void cb.onAlbumVerified(activeAlb.id);
-            }
-          } else if (ev.data === YTPlayerState.PAUSED) {
-            cb.onPlayStateChange(false);
-          } else if (ev.data === YTPlayerState.ENDED) {
-            const activeAlb = cb.currentAlbum;
-            if (!activeAlb) return;
-            const pl = ev.target.getPlaylist();
-            const idx = ev.target.getPlaylistIndex();
-            const isSingleVideo = !activeAlb.youtubePlaylistId;
-            const isLastTrackInPlaylist =
-              Boolean(pl && pl.length > 0 && idx >= pl.length - 1);
-
-            if (isSingleVideo || isLastTrackInPlaylist) {
-              // Small grace period so YouTube internal track transitions don't misfire
-              endTimerRef.current = setTimeout(() => {
-                if (disposed) return;
-                if (ev.target.getPlayerState() === YTPlayerState.ENDED) {
-                  void callbacksRef.current.onAlbumEnded();
-                }
-              }, 400);
-            }
+    const events: NonNullable<YTPlayerOptions["events"]> = {
+      onReady: (ev) => {
+        if (disposed) return;
+        readyRef.current = true;
+        markReady();
+        const cb = callbacksRef.current;
+        const activeAlb = cb.currentAlbum ?? targetAlbum;
+        try {
+          const started = loadAlbumSource(
+            ev.target,
+            activeAlb,
+            cb.resumeTrackIndex,
+            cb.resumeTimeSeconds,
+          );
+          if (!started) {
+            void cb.onPlayerError("Invalid YouTube playlist or video ID.", 2);
+          } else {
+            schedulePlaybackWatchdog();
           }
-        },
-        onError: (ev) => {
-          if (disposed) return;
-          markReady();
-          const msg = describeYouTubeError(ev.data);
-          void callbacksRef.current.onPlayerError(msg, ev.data);
-        },
+        } catch {
+          // ignore transient readiness errors; watchdog/error banner handles recovery
+        }
       },
-    );
+      onStateChange: (ev) => {
+        if (disposed) return;
+        markReady();
+        lastYtState = ev.data;
+        const cb = callbacksRef.current;
+        if (endTimerRef.current) {
+          clearTimeout(endTimerRef.current);
+          endTimerRef.current = null;
+        }
 
-    if (!options) {
-      markReady();
-      void initialCb.onPlayerError("Invalid YouTube playlist or video ID.", 2);
-      return;
-    }
+        if (
+          ev.data === YTPlayerState.PLAYING ||
+          ev.data === YTPlayerState.PAUSED ||
+          ev.data === YTPlayerState.CUED ||
+          ev.data === YTPlayerState.ENDED
+        ) {
+          clearPlaybackWatchdog();
+        } else if (ev.data === YTPlayerState.BUFFERING) {
+          schedulePlaybackWatchdog();
+        }
+
+        if (ev.data === YTPlayerState.PLAYING) {
+          cb.onPlayStateChange(true);
+          void cb.onPlayerError(null);
+          const activeAlb = cb.currentAlbum;
+          if (activeAlb && !verifiedRef.current.has(activeAlb.id)) {
+            verifiedRef.current.add(activeAlb.id);
+            void cb.onAlbumVerified(activeAlb.id);
+          }
+        } else if (ev.data === YTPlayerState.PAUSED) {
+          cb.onPlayStateChange(false);
+        } else if (ev.data === YTPlayerState.ENDED) {
+          const activeAlb = cb.currentAlbum;
+          if (!activeAlb) return;
+          const pl = ev.target.getPlaylist();
+          const idx = ev.target.getPlaylistIndex();
+          const isSingleVideo = !activeAlb.youtubePlaylistId;
+          const isLastTrackInPlaylist =
+            Boolean(pl && pl.length > 0 && idx >= pl.length - 1);
+
+          if (isSingleVideo || isLastTrackInPlaylist) {
+            // Small grace period so YouTube internal track transitions don't misfire
+            endTimerRef.current = setTimeout(() => {
+              if (disposed) return;
+              if (ev.target.getPlayerState() === YTPlayerState.ENDED) {
+                void callbacksRef.current.onAlbumEnded();
+              }
+            }, 400);
+          }
+        }
+      },
+      onError: (ev) => {
+        if (disposed) return;
+        markReady();
+        clearPlaybackWatchdog();
+        const msg = describeYouTubeError(ev.data);
+        void callbacksRef.current.onPlayerError(msg, ev.data);
+      },
+    };
 
     loadYouTubeIframeApi()
       .then((YT) => {
@@ -337,11 +399,29 @@ export function PlayerDock({
         hostEl.innerHTML = "";
         hostEl.appendChild(el);
 
-        localPlayer = new YT.Player(el, options);
+        localPlayer = new YT.Player(el, {
+          width: "100%",
+          height: "100%",
+          ...(useNoCookie
+            ? { host: "https://www.youtube-nocookie.com" }
+            : {}),
+          playerVars: {
+            autoplay: 1,
+            playsinline: 1,
+            rel: 0,
+            ...(origin ? { origin } : {}),
+          },
+          events,
+        });
         playerRef.current = localPlayer;
       })
       .catch((err) => {
         if (!disposed) {
+          if (readyWatchdog) {
+            clearTimeout(readyWatchdog);
+            readyWatchdog = null;
+          }
+          clearPlaybackWatchdog();
           setLoadState({ key: effectiveSessionKey, status: "stuck" });
           void callbacksRef.current.onPlayerError(
             err instanceof Error
@@ -356,6 +436,10 @@ export function PlayerDock({
       if (readyWatchdog) {
         clearTimeout(readyWatchdog);
         readyWatchdog = null;
+      }
+      if (playbackWatchdog) {
+        clearTimeout(playbackWatchdog);
+        playbackWatchdog = null;
       }
       if (endTimerRef.current) {
         clearTimeout(endTimerRef.current);
@@ -379,7 +463,7 @@ export function PlayerDock({
       readyRef.current = false;
       hostEl.innerHTML = "";
     };
-  }, [effectiveSessionKey, isOnline, provider]);
+  }, [effectiveSessionKey, isOnline, provider, useNoCookie, sessionKey]);
 
   // Mount and bind the official SoundCloud Widget API for SoundCloud track/set sessions
   useEffect(() => {
@@ -949,25 +1033,66 @@ export function PlayerDock({
       aria-label="Playback Player"
       className="bg-slate-900/95 border-b-2 border-slate-700/90 font-mono shadow-xl"
     >
-      {/* Error / Offline Banner */}
-      {(playerError || !isOnline) && (
-        <div className="px-4 sm:px-6 py-2 bg-rose-950/80 border-b border-rose-800 flex items-center justify-between gap-2 text-[11px] text-rose-200">
-          <span className="flex items-center gap-1.5 truncate">
+      {/* Error / Offline / Stuck API / Stalled Stream Banner */}
+      {(playerError || !isOnline || playerStatus === "stuck" || activeStalledState) && (
+        <div className="px-4 sm:px-6 py-2 bg-rose-950/80 border-b border-rose-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-200">
+          <span className="flex items-center gap-1.5 min-w-0">
             <AlertTriangle size={13} className="shrink-0" />
-            {!isOnline
-              ? `Offline — ${providerLabel} streaming requires network connection.`
-              : playerError}
+            <span className="truncate">
+              {!isOnline
+                ? `Offline — ${providerLabel} streaming requires network connection.`
+                : playerError
+                  ? playerError
+                  : activeStalledState
+                    ? `YouTube is stuck ${activeStalledState === "buffering" ? "buffering" : "unstarted"} (using ${useNoCookie ? "youtube-nocookie.com" : "youtube.com"}). Firefox Enhanced Tracking Protection or an extension can stall embeds.`
+                    : `Auto-controls didn't connect to ${providerLabel} (Firefox Tracking Protection or ad blocker can block it). You can still press Play inside the frame below.`}
+            </span>
           </span>
-          {safeSourceUrl && (
-            <a
-              href={safeSourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 underline shrink-0 text-white"
-            >
-              Open {providerLabel} <ExternalLink size={11} />
-            </a>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {isOnline &&
+              provider === "youtube" &&
+              (playerStatus === "stuck" || activeStalledState || playerError) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onPlayerError(null);
+                    setUseNoCookie((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-600 text-amber-200 font-bold uppercase text-[10px]"
+                >
+                  {useNoCookie ? "Try youtube.com" : "Try nocookie"}
+                </button>
+              )}
+            {isOnline &&
+              (playerStatus === "stuck" || activeStalledState || playerError) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (provider === "youtube" && !window.YT?.Player) {
+                      resetYouTubeIframeApi();
+                    } else if (provider === "soundcloud" && !window.SC?.Widget) {
+                      resetSoundCloudWidgetApi();
+                    }
+                    void onPlayerError(null);
+                    setRetryCount((c) => c + 1);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-600 text-teal-300 font-bold uppercase text-[10px]"
+                >
+                  <RefreshCw size={10} />
+                  Reload Player
+                </button>
+              )}
+            {safeSourceUrl && (
+              <a
+                href={safeSourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 underline shrink-0 text-white"
+              >
+                Open {providerLabel} <ExternalLink size={11} />
+              </a>
+            )}
+          </div>
         </div>
       )}
 
@@ -1002,51 +1127,9 @@ export function PlayerDock({
             )}
 
             {isOnline && playerStatus === "loading" && !playerError && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 text-slate-300 text-xs">
-                <RefreshCw size={18} className="animate-spin text-teal-400" />
-                <span>Loading {providerLabel} player…</span>
-              </div>
-            )}
-
-            {isOnline && playerStatus === "stuck" && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center bg-slate-950/95 text-slate-200 text-xs">
-                <AlertTriangle size={20} className="text-amber-400" />
-                <div className="space-y-1 max-w-xs">
-                  <p className="font-bold text-slate-100">
-                    {providerLabel} player didn&apos;t load
-                  </p>
-                  <p className="font-sans text-[11px] text-slate-400">
-                    Returning to a suspended tab or a network blip can stall embeds.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (provider === "youtube" && !window.YT?.Player) {
-                        resetYouTubeIframeApi();
-                      } else if (provider === "soundcloud" && !window.SC?.Widget) {
-                        resetSoundCloudWidgetApi();
-                      }
-                      void onPlayerError(null);
-                      setRetryCount((c) => c + 1);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-white text-[11px] font-bold uppercase"
-                  >
-                    <RefreshCw size={12} />
-                    Reload Player
-                  </button>
-                  {safeSourceUrl && (
-                    <a
-                      href={safeSourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[11px] font-bold uppercase"
-                    >
-                      Open {providerLabel} <ExternalLink size={11} />
-                    </a>
-                  )}
-                </div>
+              <div className="pointer-events-none absolute top-2 right-2 flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950/80 border border-slate-700/80 text-slate-300 text-[10px]">
+                <RefreshCw size={11} className="animate-spin text-teal-400" />
+                <span>Connecting…</span>
               </div>
             )}
           </div>

@@ -52,6 +52,7 @@ export interface YTPlayerInstance {
 export interface YTPlayerOptions {
   height?: string | number;
   width?: string | number;
+  host?: string;
   videoId?: string;
   playerVars?: Record<string, string | number>;
   events?: {

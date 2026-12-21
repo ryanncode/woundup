@@ -1,0 +1,200 @@
+<!doctype html>
+<!--
+  Standalone YouTube Embed Isolation Test (kept outside web/public/ so it is NOT built into web/out/).
+  To run against live origin Referer headers later, temporarily copy to web/out/yt-test.html, deploy,
+  open https://woundup.org/yt-test.html, and remove the copy afterwards.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>YouTube Embed Isolation Test</title>
+    <style>
+      body {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: #0f172a;
+        color: #e2e8f0;
+        margin: 0;
+        padding: 20px;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 16px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+        gap: 20px;
+      }
+      .card {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 6px;
+        padding: 12px;
+      }
+      .card h2 {
+        font-size: 13px;
+        margin: 0 0 8px;
+        color: #5eead4;
+      }
+      .box {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background: #000;
+        border: 1px solid #475569;
+      }
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+      }
+      pre {
+        margin: 8px 0 0;
+        padding: 8px;
+        background: #020617;
+        border: 1px solid #334155;
+        font-size: 11px;
+        line-height: 1.4;
+        max-height: 140px;
+        overflow: auto;
+        white-space: pre-wrap;
+      }
+      button {
+        margin-top: 8px;
+        padding: 6px 10px;
+        font: inherit;
+        font-size: 11px;
+        font-weight: bold;
+        background: #0f766e;
+        color: #fff;
+        border: 1px solid #5eead4;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>YouTube Embed Isolation Test (zero React / Next / SW / app code)</h1>
+    <p style="font-size: 12px; color: #94a3b8; margin: 0 0 16px">
+      Playlist: <code>OLAK5uy_lI803fQndcUvj0u0MGTuACIVpA7L4OTAU</code> · First track: <code>ni8JeRpSTYA</code>
+    </p>
+
+    <div class="grid">
+      <section class="card">
+        <h2>1. Exact b941f48 YT.Player + loadPlaylist()</h2>
+        <div class="box"><div id="yt-api-player"></div></div>
+        <button id="btn-load" type="button">Mount / Reload YT.Player</button>
+        <pre id="log">Waiting...</pre>
+      </section>
+
+      <section class="card">
+        <h2>2. Plain iframe playlist (oEmbed HTML, zero JS API)</h2>
+        <div class="box">
+          <iframe
+            src="https://www.youtube.com/embed/videoseries?list=OLAK5uy_lI803fQndcUvj0u0MGTuACIVpA7L4OTAU"
+            title="YouTube playlist embed"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            referrerpolicy="strict-origin-when-cross-origin"
+            allowfullscreen
+          ></iframe>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>3. Plain iframe single video (ni8JeRpSTYA, zero JS API)</h2>
+        <div class="box">
+          <iframe
+            src="https://www.youtube.com/embed/ni8JeRpSTYA"
+            title="YouTube video embed"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            referrerpolicy="strict-origin-when-cross-origin"
+            allowfullscreen
+          ></iframe>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      const PLAYLIST_ID = "OLAK5uy_lI803fQndcUvj0u0MGTuACIVpA7L4OTAU";
+      const STATE_NAMES = {
+        "-1": "UNSTARTED",
+        0: "ENDED",
+        1: "PLAYING",
+        2: "PAUSED",
+        3: "BUFFERING",
+        5: "CUED",
+      };
+      const logEl = document.getElementById("log");
+      const lines = [];
+      let player = null;
+
+      function log(msg) {
+        const ts = new Date().toISOString().slice(11, 19);
+        lines.push(`[${ts}] ${msg}`);
+        logEl.textContent = lines.join("\n");
+      }
+
+      function mountPlayer() {
+        if (!window.YT || !window.YT.Player) {
+          log("YT.Player not loaded yet");
+          return;
+        }
+        if (player) {
+          try {
+            player.destroy();
+          } catch {}
+          player = null;
+        }
+        const host = document.getElementById("yt-api-player");
+        const inner = document.createElement("div");
+        host.innerHTML = "";
+        host.appendChild(inner);
+
+        log("Creating new YT.Player (b941f48 options)...");
+        player = new YT.Player(inner, {
+          width: "100%",
+          height: "100%",
+          playerVars: {
+            autoplay: 1,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: (ev) => {
+              log("onReady fired -> calling loadPlaylist()");
+              ev.target.loadPlaylist({
+                list: PLAYLIST_ID,
+                listType: "playlist",
+                index: 0,
+                startSeconds: 0,
+              });
+            },
+            onStateChange: (ev) => {
+              const name = STATE_NAMES[String(ev.data)] || String(ev.data);
+              log(`onStateChange: ${ev.data} (${name})`);
+            },
+            onError: (ev) => {
+              log(`onError: ${ev.data}`);
+            },
+          },
+        });
+      }
+
+      document.getElementById("btn-load").addEventListener("click", mountPlayer);
+
+      window.onYouTubeIframeAPIReady = () => {
+        log("onYouTubeIframeAPIReady fired");
+        mountPlayer();
+      };
+
+      const s = document.createElement("script");
+      s.src = "https://www.youtube.com/iframe_api";
+      s.async = true;
+      s.onerror = () => log("Failed to load iframe_api script");
+      log("Loading https://www.youtube.com/iframe_api ...");
+      document.head.appendChild(s);
+    </script>
+  </body>
+</html>
