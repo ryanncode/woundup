@@ -5,7 +5,7 @@ export default function Privacy() {
         <h1 className="text-3xl font-black text-slate-100 tracking-tight uppercase">
           Privacy Policy
         </h1>
-        <p className="text-slate-500 mt-2 text-sm uppercase tracking-widest font-bold">Last Updated: Jan 2026</p>
+        <p className="text-slate-500 mt-2 text-sm uppercase tracking-widest font-bold">Last Updated: Dec 2026</p>
       </div>
 
       <div className="space-y-8 text-slate-400 text-sm leading-relaxed">
@@ -28,6 +28,52 @@ export default function Privacy() {
           <p>
             Users may opt out of performance telemetry by adjusting the settings panel within the Vici application. Operational logs necessary for crash reporting cannot be disabled for beta testers.
           </p>
+        </section>
+
+        <section>
+          <h2 className="text-white font-bold uppercase tracking-wider mb-3">4. Album Rotation &amp; Local Storage (/album)</h2>
+          <p>
+            In the Album Rotation app, your playlists, tags, notes, playback history, and preferences are stored locally in your browser&apos;s IndexedDB (or in a local YAML/JSON file you choose to export or link on supported browsers). Wound Up does not upload, store, or transmit your library data to our servers.
+          </p>
+        </section>
+
+        <section>
+          <h2 className="text-white font-bold uppercase tracking-wider mb-3">5. Third-Party Media &amp; YouTube API Services</h2>
+          <p>
+            The Album Rotation app uses YouTube API Services (the YouTube IFrame Player API and public oEmbed metadata lookups) and the SoundCloud Widget API to stream embedded audio and look up release titles. When you load or play an embedded release, those third-party services may collect information, set cookies, or apply anti-bot checks directly under their own policies. Wound Up does not receive your YouTube or SoundCloud account credentials and does not cache or re-host third-party audio or video streams.
+          </p>
+          <ul className="list-disc list-inside mt-3 space-y-1.5 text-slate-300">
+            <li>
+              <a
+                href="https://policies.google.com/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-teal-400 hover:text-teal-300 underline"
+              >
+                Google Privacy Policy
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://www.youtube.com/t/terms"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-teal-400 hover:text-teal-300 underline"
+              >
+                YouTube Terms of Service
+              </a>
+            </li>
+            <li>
+              <a
+                href="https://soundcloud.com/pages/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-teal-400 hover:text-teal-300 underline"
+              >
+                SoundCloud Privacy Policy
+              </a>
+            </li>
+          </ul>
         </section>
       </div>
     </div>
