@@ -247,12 +247,12 @@ export function AlbumShell({
             <button
               type="button"
               onClick={() => setMarkdownModalOpen(true)}
-              aria-label="Import Markdown playlists"
-              title="Import Markdown playlists"
+              aria-label="Import playlists (.md, .yaml, .json)"
+              title="Import playlists (.md, .yaml, .json)"
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-teal-300 font-bold uppercase"
             >
               <FileText size={12} />
-              <span className="hidden sm:inline">Import .md</span>
+              <span className="hidden sm:inline">Import</span>
             </button>
 
             <button
@@ -564,7 +564,6 @@ export function AlbumShell({
               onSaveTagQuery={(name) => store.saveCurrentTagQuery(name)}
               onOpenQuickAdd={openNewAlbum}
               onOpenNewPlaylist={openNewPlaylist}
-              onOpenImport={() => openSyncModal("import")}
               onOpenMarkdownImport={() => setMarkdownModalOpen(true)}
             />
           )}

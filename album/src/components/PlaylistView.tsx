@@ -24,7 +24,6 @@ import {
   Shuffle,
   SlidersHorizontal,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import {
@@ -197,7 +196,6 @@ interface PlaylistViewProps {
   onSaveTagQuery: (name: string) => Promise<void>;
   onOpenQuickAdd: () => void;
   onOpenNewPlaylist: () => void;
-  onOpenImport: () => void;
   onOpenMarkdownImport: () => void;
 }
 
@@ -245,7 +243,6 @@ export function PlaylistView({
   onSaveTagQuery,
   onOpenQuickAdd,
   onOpenNewPlaylist,
-  onOpenImport,
   onOpenMarkdownImport,
 }: PlaylistViewProps) {
   const [dragState, setDragState] = useState<{
@@ -884,18 +881,11 @@ export function PlaylistView({
           <button
             type="button"
             onClick={onOpenMarkdownImport}
+            title="Import playlists (.md, .yaml, .yml, .json)"
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-slate-950 hover:bg-slate-800 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
           >
             <FileText size={14} />
-            Import .md
-          </button>
-          <button
-            type="button"
-            onClick={onOpenImport}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-slate-950 hover:bg-slate-800 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
-          >
-            <Upload size={14} />
-            Import YAML / JSON
+            Import
           </button>
         </div>
       </div>

@@ -34,7 +34,7 @@ import {
   type SeasonSlot,
   type TimeSlot,
 } from "../types/schema";
-import type { MergeSummary } from "../sync/codec";
+import { parseLibraryText, type MergeSummary } from "../sync/codec";
 import {
   buildYouTubeSearchUrls,
   parseYouTubeInput,
@@ -49,6 +49,26 @@ interface MarkdownImportModalProps {
     mode: "merge" | "replace",
     includeHistory: boolean,
   ) => Promise<MergeSummary>;
+}
+
+function looksLikeStructuredLibrary(
+  rawText: string,
+  fileName?: string,
+): boolean {
+  if (fileName && /\.(?:ya?ml|json)$/i.test(fileName.trim())) return true;
+  const trimmed = rawText.trim();
+  const fenceMatch = /^```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```$/i.exec(
+    trimmed,
+  );
+  const body = (fenceMatch ? fenceMatch[1] : trimmed).trim();
+  if (!body) return false;
+  if (
+    body.startsWith("{") &&
+    /"(?:albums|playlists)"\s*:/.test(body)
+  ) {
+    return true;
+  }
+  return /^version\s*:\s*\d+/m.test(body) && /^(?:albums|playlists)\s*:/m.test(body);
 }
 
 export function MarkdownImportModal({
@@ -66,6 +86,11 @@ export function MarkdownImportModal({
   const [slotScope, setSlotScope] = useState<"all" | "selected">("all");
   const [importing, setImporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [structuredRedirect, setStructuredRedirect] = useState<{
+    fileName: string;
+    document: LibraryDocument;
+    format: "yaml" | "json";
+  } | null>(null);
 
   const activeStaged = stagedPlaylists[activeIndex] ?? null;
 
@@ -94,9 +119,28 @@ export function MarkdownImportModal({
   async function ingestFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     setErrorMsg(null);
-    const mdFiles = Array.from(fileList).filter((f) =>
-      /\.(?:md|markdown|txt)$/i.test(f.name),
-    );
+    setStructuredRedirect(null);
+
+    const files = Array.from(fileList);
+    const structuredFile = files.find((f) => /\.(?:ya?ml|json)$/i.test(f.name));
+    const mdFiles = files.filter((f) => /\.(?:md|markdown|txt)$/i.test(f.name));
+    if (mdFiles.length === 0 && structuredFile) {
+      try {
+        const text = await structuredFile.text();
+        const parsed = parseLibraryText(text, "auto");
+        setStructuredRedirect({
+          fileName: structuredFile.name,
+          document: parsed.document,
+          format: parsed.detectedFormat,
+        });
+        setPasteMode(false);
+      } catch (err) {
+        setErrorMsg(
+          `Detected YAML/JSON file "${structuredFile.name}", but parsing failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return;
+    }
     if (mdFiles.length === 0) {
       setErrorMsg("No .md / .playlist.md files found in selection.");
       return;
@@ -105,6 +149,25 @@ export function MarkdownImportModal({
     const parsed: ParsedMarkdownPlaylist[] = [];
     for (const file of mdFiles.sort((a, b) => a.name.localeCompare(b.name))) {
       const content = await file.text();
+      if (looksLikeStructuredLibrary(content, file.name)) {
+        try {
+          const lib = parseLibraryText(content, "auto");
+          setStructuredRedirect({
+            fileName: file.name,
+            document: lib.document,
+            format: lib.detectedFormat,
+          });
+          setStagedPlaylists([]);
+          setPasteMode(false);
+          return;
+        } catch {
+          // Fall through to error rather than dumping structured YAML/JSON into notes
+          setErrorMsg(
+            `"${file.name}" looks like structured YAML/JSON rather than Markdown notes. Use Data, Sync & Settings → Import.`,
+          );
+          return;
+        }
+      }
       parsed.push(parseMarkdownPlaylist(file.name, content));
     }
 
@@ -116,14 +179,50 @@ export function MarkdownImportModal({
   function handleParsePasted() {
     if (!pasteText.trim()) return;
     setErrorMsg(null);
-    const parsed = parseMarkdownPlaylist(
-      pasteName.trim() || "pasted-playlist.md",
-      pasteText,
-    );
+    setStructuredRedirect(null);
+    const label = pasteName.trim() || "pasted-playlist.md";
+    if (looksLikeStructuredLibrary(pasteText, label)) {
+      try {
+        const lib = parseLibraryText(pasteText, "auto");
+        setStructuredRedirect({
+          fileName: label,
+          document: lib.document,
+          format: lib.detectedFormat,
+        });
+        setStagedPlaylists([]);
+        setPasteMode(false);
+      } catch (err) {
+        setErrorMsg(
+          `This looks like structured YAML/JSON rather than Markdown notes, and parsing failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return;
+    }
+    const parsed = parseMarkdownPlaylist(label, pasteText);
     setStagedPlaylists([parsed]);
     setActiveIndex(0);
     setPasteMode(false);
     setPasteText("");
+  }
+
+  async function handleImportStructuredRedirect() {
+    if (!structuredRedirect) return;
+    setImporting(true);
+    setErrorMsg(null);
+    try {
+      await onImportDocument(
+        structuredRedirect.document,
+        "merge",
+        Boolean(structuredRedirect.document.playbackHistory?.length),
+      );
+      setStructuredRedirect(null);
+      setPasteText("");
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
   }
 
   function updateActivePlaylist(
@@ -245,11 +344,11 @@ export function MarkdownImportModal({
               id="markdown-import-modal-title"
               className="text-base font-black uppercase tracking-wider text-slate-100"
             >
-              Import Markdown Playlists (.playlist.md)
+              Import Playlists (.md, .yaml, .json)
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Parses unstructured playlist notes into albums, notes, YouTube
-              links, and combined prose descriptions.
+              Imports structured YAML/JSON playlist &amp; library files directly,
+              or parses unstructured Markdown notes into albums, links, and descriptions.
             </p>
           </div>
           <button
@@ -266,11 +365,11 @@ export function MarkdownImportModal({
         <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center gap-2 text-xs">
           <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400 cursor-pointer">
             <Upload size={13} />
-            Select .md Files
+            Select Files
             <input
               type="file"
               multiple
-              accept=".md,.markdown,.txt"
+              accept=".md,.markdown,.txt,.yaml,.yml,.json,application/json,text/yaml,text/plain"
               onChange={(e) => void ingestFiles(e.target.files)}
               className="hidden"
             />
@@ -295,7 +394,7 @@ export function MarkdownImportModal({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-bold uppercase"
           >
             <FileText size={13} />
-            {pasteMode ? "Back to Staging" : "Paste Raw Markdown"}
+            {pasteMode ? "Back to Staging" : "Paste Text"}
           </button>
 
           {stagedPlaylists.length > 0 && (
@@ -316,6 +415,46 @@ export function MarkdownImportModal({
         {errorMsg && (
           <div className="mx-5 mt-3 px-3 py-2 rounded bg-rose-950/70 border border-rose-700 text-xs text-rose-200">
             {errorMsg}
+          </div>
+        )}
+
+        {structuredRedirect && (
+          <div className="mx-5 mt-3 px-4 py-3 rounded bg-teal-950/60 border border-teal-500/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-100">
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold uppercase tracking-wider text-teal-300">
+                Ready to Import {structuredRedirect.format.toUpperCase()}
+              </div>
+              <p className="font-sans text-slate-200">
+                <strong>{structuredRedirect.fileName}</strong> —{" "}
+                {structuredRedirect.document.playlists.length} playlist
+                {structuredRedirect.document.playlists.length === 1 ? "" : "s"},{" "}
+                {structuredRedirect.document.albums.length} album
+                {structuredRedirect.document.albums.length === 1 ? "" : "s"}
+                {structuredRedirect.document.playbackHistory?.length
+                  ? `, ${structuredRedirect.document.playbackHistory.length} history`
+                  : ""}
+                . Merges safely without overwriting other playlists.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => void handleImportStructuredRedirect()}
+                className="px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-50 border border-teal-400 text-white font-bold uppercase text-[11px]"
+              >
+                {importing
+                  ? "Importing..."
+                  : `Import ${structuredRedirect.format.toUpperCase()}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setStructuredRedirect(null)}
+                className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px]"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
