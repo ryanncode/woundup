@@ -142,6 +142,7 @@ export interface AlbumSettings {
   viewMode: ViewMode;
   sidebarCollapsed: boolean;
   sidebarWidth: number;
+  skippedTrackUrls: string[];
 }
 
 export const SESSION_DURATION_OPTIONS: ReadonlyArray<{
@@ -167,6 +168,7 @@ export const DEFAULT_ALBUM_SETTINGS: AlbumSettings = {
   viewMode: "list",
   sidebarCollapsed: false,
   sidebarWidth: 288,
+  skippedTrackUrls: [],
 };
 
 export interface LibraryDocument {
@@ -176,6 +178,7 @@ export interface LibraryDocument {
   playlists: GenrePlaylist[];
   savedQueries?: SavedTagQuery[];
   playbackHistory?: PlaybackEvent[];
+  skippedTrackUrls?: string[];
 }
 
 export interface ValidationResult {
@@ -1038,6 +1041,17 @@ export function validateAndNormalizeLibrary(raw: unknown): ValidationResult {
     }
   }
 
+  const rawSkippedTrackUrls = Array.isArray(raw.skippedTrackUrls)
+    ? Array.from(
+        new Set(
+          raw.skippedTrackUrls
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim())
+            .filter(Boolean),
+        ),
+      )
+    : [];
+
   const document: LibraryDocument = {
     version: LIBRARY_SCHEMA_VERSION,
     updatedAt: asOptionalString(raw.updatedAt) ?? now,
@@ -1045,6 +1059,9 @@ export function validateAndNormalizeLibrary(raw: unknown): ValidationResult {
     playlists,
     ...(savedQueries.length > 0 ? { savedQueries } : {}),
     ...(playbackHistory.length > 0 ? { playbackHistory } : {}),
+    ...(rawSkippedTrackUrls.length > 0
+      ? { skippedTrackUrls: rawSkippedTrackUrls }
+      : {}),
   };
 
   return { document, warnings };

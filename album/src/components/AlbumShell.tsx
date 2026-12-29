@@ -55,6 +55,10 @@ export function AlbumShell({
     useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncInitialTab, setSyncInitialTab] = useState<SyncModalTab>("disk");
+  const [currentPlayingTrack, setCurrentPlayingTrack] = useState<{
+    url: string;
+    label?: string;
+  } | null>(null);
   const [markdownModalOpen, setMarkdownModalOpen] = useState(false);
 
   const statsMap = useMemo(
@@ -441,6 +445,7 @@ export function AlbumShell({
           resumeTimeSeconds={currentResumeStats?.resumeTimeSeconds}
           playerError={store.playerError}
           isOnline={store.isOnline}
+          skippedTrackUrls={store.settings.skippedTrackUrls}
           onPlayStateChange={store.setPlayingState}
           onPlaybackTick={store.recordPlaybackTick}
           onAlbumEnded={store.handleAlbumEnded}
@@ -450,6 +455,7 @@ export function AlbumShell({
           onSelectQueueAlbum={(id) =>
             store.playAlbumFromContext(id, store.rotationPlaylistId)
           }
+          onCurrentTrackChange={setCurrentPlayingTrack}
           onQuickStartContext={
             store.activeView === "history"
               ? () => {
@@ -689,6 +695,8 @@ export function AlbumShell({
           savedQueries={store.savedQueries}
           history={store.history}
           settings={store.settings}
+          currentPlayingTrackUrl={currentPlayingTrack?.url ?? null}
+          currentPlayingTrackLabel={currentPlayingTrack?.label ?? null}
           syncMeta={store.syncMeta}
           hasLinkedFile={Boolean(store.linkedFileHandle)}
           diskNeedsReconnect={store.diskNeedsReconnect}

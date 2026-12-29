@@ -3,13 +3,16 @@
 import { useState } from "react";
 import {
   AlertTriangle,
+  Ban,
   Check,
   Copy,
   Download,
+  ExternalLink,
   FilePlus2,
   FileText,
   FolderOpen,
   FolderSync,
+  Plus,
   RefreshCw,
   Settings,
   Trash2,
@@ -19,6 +22,10 @@ import {
 } from "lucide-react";
 import type { SyncMetadata } from "../db/indexedDb";
 import { getOrphanedAlbums } from "../rotation/filter";
+import {
+  parseSkippedTrackBulkInput,
+  parseSkippedTrackInput,
+} from "../rotation/skipTracks";
 import {
   buildLibraryDocument,
   parseLibraryText,
@@ -38,7 +45,12 @@ import type {
 } from "../types/schema";
 import { useEscapeKey } from "./shared";
 
-export type SyncModalTab = "disk" | "import" | "export" | "settings";
+export type SyncModalTab =
+  | "disk"
+  | "import"
+  | "export"
+  | "settings"
+  | "skip-tracks";
 
 interface DataSyncModalProps {
   open: boolean;
@@ -48,6 +60,8 @@ interface DataSyncModalProps {
   savedQueries: SavedTagQuery[];
   history: PlaybackEvent[];
   settings: AlbumSettings;
+  currentPlayingTrackUrl?: string | null;
+  currentPlayingTrackLabel?: string | null;
   syncMeta: SyncMetadata;
   hasLinkedFile: boolean;
   diskNeedsReconnect: boolean;
@@ -78,6 +92,8 @@ export function DataSyncModal({
   savedQueries,
   history,
   settings,
+  currentPlayingTrackUrl,
+  currentPlayingTrackLabel,
   syncMeta,
   hasLinkedFile,
   diskNeedsReconnect,
@@ -103,12 +119,16 @@ export function DataSyncModal({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedAi, setCopiedAi] = useState(false);
+  const [copiedSkipList, setCopiedSkipList] = useState(false);
+  const [skipInput, setSkipInput] = useState("");
+  const [confirmClearSkips, setConfirmClearSkips] = useState(false);
   const [dustyDraft, setDustyDraft] = useState(
     String(settings.dustyThresholdDays),
   );
   const [confirmClean, setConfirmClean] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const orphanedAlbums = getOrphanedAlbums(albums, playlists);
+  const skippedTrackUrls = settings.skippedTrackUrls ?? [];
 
   useEscapeKey(open, onClose);
 
@@ -161,6 +181,7 @@ export function DataSyncModal({
       playlists,
       savedQueries,
       playbackHistory: history,
+      skippedTrackUrls,
       includeHistory: exportIncludeHistory,
     });
     const text = serializeLibrary(doc, format);
@@ -191,6 +212,79 @@ export function DataSyncModal({
     setStatusMsg("Settings saved locally in IndexedDB.");
   }
 
+  async function handleAddSkippedTracks(e?: React.FormEvent) {
+    e?.preventDefault();
+    await runAction(async () => {
+      const result = parseSkippedTrackBulkInput(skipInput, skippedTrackUrls);
+      if (result.added.length > 0) {
+        await onUpdateSettings({ skippedTrackUrls: result.nextUrls });
+      }
+
+      if (result.invalid.length > 0) {
+        setSkipInput(result.invalid.map((item) => item.input).join("\n"));
+        const firstErr = result.invalid[0];
+        setErrorMsg(
+          `${result.invalid.length} line${result.invalid.length === 1 ? "" : "s"} skipped: ${firstErr.reason}`,
+        );
+      } else {
+        setSkipInput("");
+      }
+
+      if (result.added.length > 0) {
+        const dupNote =
+          result.duplicates.length > 0
+            ? ` (${result.duplicates.length} already in list)`
+            : "";
+        setStatusMsg(
+          `Added ${result.added.length} track URL${result.added.length === 1 ? "" : "s"} to global skip list${dupNote}.`,
+        );
+      } else if (result.duplicates.length > 0 && result.invalid.length === 0) {
+        setStatusMsg("All pasted track URL(s) are already in the skip list.");
+      }
+    });
+  }
+
+  async function handleRemoveSkippedTrack(urlToRemove: string) {
+    await runAction(async () => {
+      const next = skippedTrackUrls.filter((u) => u !== urlToRemove);
+      await onUpdateSettings({ skippedTrackUrls: next });
+      setStatusMsg("Removed track URL from global skip list.");
+    });
+  }
+
+  async function handleBlockCurrentTrack() {
+    if (!currentPlayingTrackUrl) return;
+    await runAction(async () => {
+      const result = parseSkippedTrackBulkInput(
+        currentPlayingTrackUrl,
+        skippedTrackUrls,
+      );
+      if (result.added.length > 0) {
+        await onUpdateSettings({ skippedTrackUrls: result.nextUrls });
+        setStatusMsg(
+          `Added current track${currentPlayingTrackLabel ? ` ("${currentPlayingTrackLabel}")` : ""} to global skip list — skipping now.`,
+        );
+      } else if (result.duplicates.length > 0) {
+        setStatusMsg("Current track is already in the skip list.");
+      }
+    });
+  }
+
+  async function handleCopySkipList() {
+    if (skippedTrackUrls.length === 0) return;
+    await navigator.clipboard.writeText(skippedTrackUrls.join("\n"));
+    setCopiedSkipList(true);
+    setTimeout(() => setCopiedSkipList(false), 2000);
+  }
+
+  const parsedCurrentTrack = currentPlayingTrackUrl
+    ? parseSkippedTrackInput(currentPlayingTrackUrl)
+    : null;
+  const currentTrackAlreadySkipped = Boolean(
+    parsedCurrentTrack?.ok &&
+      skippedTrackUrls.includes(parsedCurrentTrack.entry.canonicalUrl),
+  );
+
   const tabBtn = (id: SyncModalTab, label: string) => (
     <button
       type="button"
@@ -200,6 +294,7 @@ export function DataSyncModal({
         setStatusMsg(null);
         setConfirmClean(false);
         setConfirmClearAll(false);
+        setConfirmClearSkips(false);
       }}
       className={`px-3 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
         tab === id
@@ -241,6 +336,12 @@ export function DataSyncModal({
             {tabBtn("import", "Import YAML/JSON")}
             {tabBtn("export", "Export & AI Context")}
             {tabBtn("settings", "Settings")}
+            {tabBtn(
+              "skip-tracks",
+              skippedTrackUrls.length > 0
+                ? `Skip Tracks (${skippedTrackUrls.length})`
+                : "Skip Tracks",
+            )}
           </div>
         </div>
 
@@ -777,6 +878,196 @@ export function DataSyncModal({
                     </button>
                   )}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {tab === "skip-tracks" && (
+            <div className="space-y-4">
+              <p className="text-slate-400 leading-relaxed">
+                Track URLs listed here are automatically skipped whenever they
+                appear inside any YouTube album playlist or SoundCloud set
+                (useful for ads or promo videos inserted into unofficial
+                playlists). Playlist parameters like{" "}
+                <code className="text-teal-400">&amp;list=</code> and{" "}
+                <code className="text-teal-400">&amp;index=</code> are stripped
+                automatically, and this list is saved locally and included in
+                YAML/JSON backups.
+              </p>
+
+              {parsedCurrentTrack?.ok && (
+                <div className="p-3 rounded bg-slate-950 border border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Currently Playing Playlist Track
+                    </div>
+                    <div className="text-xs text-slate-200 truncate">
+                      {currentPlayingTrackLabel ||
+                        parsedCurrentTrack.entry.canonicalUrl}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={currentTrackAlreadySkipped}
+                    onClick={handleBlockCurrentTrack}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-rose-900/70 hover:bg-rose-800 border border-rose-500/70 text-rose-100 font-bold uppercase text-[11px] disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  >
+                    <Ban size={12} />
+                    {currentTrackAlreadySkipped
+                      ? "Already Skipped"
+                      : "Always Skip Current Track"}
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleAddSkippedTracks} className="space-y-2.5">
+                <label
+                  htmlFor="skip-tracks-input"
+                  className="block text-[11px] font-bold uppercase text-slate-300"
+                >
+                  Add Track URL(s) (one per line)
+                </label>
+                <textarea
+                  id="skip-tracks-input"
+                  rows={4}
+                  value={skipInput}
+                  onChange={(e) => setSkipInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      void handleAddSkippedTracks();
+                    }
+                  }}
+                  placeholder={`https://www.youtube.com/watch?v=VIDEO_ID_HERE\nhttps://youtu.be/ANOTHER_ID\nhttps://soundcloud.com/artist/ad-track`}
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded p-3 text-slate-100 placeholder-slate-700 focus:outline-none"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    Accepts YouTube track URLs, <code>youtu.be</code> links,
+                    11-char video IDs, or SoundCloud track URLs.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={!skipInput.trim()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                  >
+                    <Plus size={13} />
+                    Add to Skip List
+                  </button>
+                </div>
+              </form>
+
+              <div className="pt-3 border-t border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-slate-100 uppercase">
+                    Global Skip List ({skippedTrackUrls.length})
+                  </div>
+                  {skippedTrackUrls.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => runAction(handleCopySkipList)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold uppercase text-[10px]"
+                      >
+                        {copiedSkipList ? (
+                          <Check size={11} />
+                        ) : (
+                          <Copy size={11} />
+                        )}
+                        {copiedSkipList ? "Copied" : "Copy List"}
+                      </button>
+                      {confirmClearSkips ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              runAction(async () => {
+                                await onUpdateSettings({
+                                  skippedTrackUrls: [],
+                                });
+                                setConfirmClearSkips(false);
+                                setStatusMsg("Cleared global skip list.");
+                              })
+                            }
+                            className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold uppercase text-[10px]"
+                          >
+                            Confirm Clear
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearSkips(false)}
+                            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase text-[10px]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearSkips(true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-rose-950/60 border border-rose-700/60 text-rose-300 font-bold uppercase text-[10px]"
+                        >
+                          <Trash2 size={11} />
+                          Clear All
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {skippedTrackUrls.length === 0 ? (
+                  <div className="p-4 rounded bg-slate-950 border border-slate-800 text-slate-500 text-center">
+                    No skipped tracks yet. Paste ad or unwanted track URLs above
+                    to always skip them across all album playlists.
+                  </div>
+                ) : (
+                  <ul className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                    {skippedTrackUrls.map((url) => {
+                      const parsed = parseSkippedTrackInput(url);
+                      const isSc =
+                        parsed.ok && parsed.entry.provider === "soundcloud";
+                      return (
+                        <li
+                          key={url}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded bg-slate-950 border border-slate-800"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border shrink-0 ${
+                                isSc
+                                  ? "bg-amber-950/60 border-amber-700/70 text-amber-300"
+                                  : "bg-rose-950/60 border-rose-700/70 text-rose-300"
+                              }`}
+                            >
+                              {isSc ? "SC" : "YT"}
+                            </span>
+                            <a
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-slate-200 hover:text-teal-300 truncate inline-flex items-center gap-1"
+                              title={url}
+                            >
+                              <span className="truncate">{url}</span>
+                              <ExternalLink
+                                size={10}
+                                className="shrink-0 text-slate-500"
+                              />
+                            </a>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSkippedTrack(url)}
+                            aria-label={`Remove ${url} from skip list`}
+                            title="Remove from skip list"
+                            className="p-1 text-slate-400 hover:text-rose-400 shrink-0"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
             </div>
           )}

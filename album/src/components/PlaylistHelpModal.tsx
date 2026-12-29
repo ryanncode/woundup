@@ -1,45 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy, HelpCircle, X } from "lucide-react";
-
-const PLAYLIST_GUIDE_MARKDOWN = `# Playlist Building Guide
-
-## Sweet-Spot Size & Subsections
-
-Assuming roughly **45 min per album** (60 min per mix), aim for a pool large enough for interesting orderings without burying albums you want to revisit.
-
-| Playlist Size | Albums | Subsections | Cycle (~2/day) | Best For |
-| --- | --- | --- | --- | --- |
-| Focused Crate | 12–20 | 2–3 (5–8 ea) | ~1–2 weeks | Tight mood/scene pools where repeats are welcome. |
-| Core Rotation | 25–50 | 4–6 (5–12 ea) | ~2–4 weeks | Best balance for arcs, drift, Weighted A/B, and 3h–9h sessions. |
-| Deep Archive | 60–100 | 6–8 (8–15 ea) | ~1–2 months | Broad genres; play by subsection or Filter Part to stay focused. |
-
-Past ~100 albums, split into separate mood, tempo, or sub-genre playlists so played records actually come back around. Keep subsections distinct by listening function (e.g., *Opener / Warm-Up*, *Daily Anthems*, *Storytelling*, *Late-Night Drift*), and leave **Back Catalogue** at the end for overflow or unsorted finds.
-
-## Rotation Modes & Session Length
-
-### Ordered / Arc Modes
-- **Energy Arc / Ramp:** uses \`energy\` (1–5), \`valence\` (1–5), and roles (\`opener\`, \`peak\`, \`closer\`). Mix low, mid, and high energy records.
-- **Sonic Drift:** chains shared \`textures\`, \`moods\`, \`pace\`, \`label\`, \`origin\`, \`producers\`, and \`influences\`.
-- **Chronological:** follows release \`year\` (spans eras evenly inside capped sessions).
-- **Sequential:** honors your exact drag order with no artist reordering.
-
-### Discovery / Radio Modes
-- **Shuffle:** weights away from recent plays and remembers completed albums per playlist across reloads (reset via \`Cycle X/Y\`).
-- **Longest Unplayed / Least Played:** surfaces neglected records first; incomplete skips under 5 min don't trigger cooldown.
-- **Weighted A/B:** interleaves tiers — roughly **20% Heavy** (anchors), **55% Medium**, and **25% Deep** cuts.
-
-**Session Time (1.5h–18h / Full):** shapes only the current listening block (~4 albums at 3h, ~8 at 6h, ~16 at 12h). Short blocks (<= 3h) transition across energy/eras faster, alert you at the top when finished, and auto-switch to shuffle over the rest of the view.
-
-## Other Playlist Settings
-
-- **Time Slot & Season:** Optional context labels for sidebar filtering and the *Right Now* preset. Leave unset for anytime playlists.
-- **Tags & Description:** Add concise lowercase tags for fast cross-playlist filtering. Notes render as full-width Markdown beneath the title.
-- **Artist Variety:** All non-Sequential queues automatically separate back-to-back albums by the same artist; mixing artists across subsections helps most.
-- **Single-Playlist YAML / JSON:** Inside *Edit Playlist*, use the \`YAML / JSON\` tab to export or import just that playlist when batch-enriching metadata with an AI or IDE.
-- **Incremental Metadata:** You don't need every field on day one. Start with playable URLs, \`year\`, \`energy\`, and tier/role; fill \`label\`, \`origin\`, \`producers\`, \`influences\`, and \`moods\` over time.
-`;
+import { Check, Code2, Copy, HelpCircle, X } from "lucide-react";
+import {
+  PLAYLIST_EXAMPLE_JSON,
+  PLAYLIST_EXAMPLE_YAML,
+  buildPlaylistGuideMarkdown,
+  type GuideExampleFormat,
+} from "../sync/playlistGuide";
 
 interface PlaylistHelpModalProps {
   open: boolean;
@@ -48,15 +16,18 @@ interface PlaylistHelpModalProps {
 
 export function PlaylistHelpModal({ open, onClose }: PlaylistHelpModalProps) {
   const [copied, setCopied] = useState(false);
+  const [exampleFormat, setExampleFormat] =
+    useState<GuideExampleFormat>("yaml");
 
   async function handleCopyMarkdown() {
+    const text = buildPlaylistGuideMarkdown(exampleFormat);
     try {
-      await navigator.clipboard.writeText(PLAYLIST_GUIDE_MARKDOWN);
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
       const textarea = document.createElement("textarea");
-      textarea.value = PLAYLIST_GUIDE_MARKDOWN;
+      textarea.value = text;
       textarea.style.position = "fixed";
       textarea.style.opacity = "0";
       document.body.appendChild(textarea);
@@ -109,11 +80,13 @@ export function PlaylistHelpModal({ open, onClose }: PlaylistHelpModalProps) {
             <button
               type="button"
               onClick={() => void handleCopyMarkdown()}
-              title="Copy this guide as Markdown"
+              title={`Copy this guide + ${exampleFormat.toUpperCase()} example as Markdown`}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 hover:border-teal-500/60 text-[11px] font-bold uppercase text-teal-300 transition-colors"
             >
               {copied ? <Check size={13} /> : <Copy size={13} />}
-              {copied ? "Copied" : "Copy as Markdown"}
+              {copied
+                ? `Copied (${exampleFormat.toUpperCase()})`
+                : `Copy as Markdown (${exampleFormat.toUpperCase()})`}
             </button>
             <button
               type="button"
@@ -236,6 +209,90 @@ export function PlaylistHelpModal({ open, onClose }: PlaylistHelpModalProps) {
                 You don&apos;t need every field on day one. Start with playable URLs, <code>year</code>, <code>energy</code>, and tier/role; fill <code>label</code>, <code>origin</code>, <code>producers</code>, <code>influences</code>, and <code>moods</code> over time.
               </li>
             </ul>
+          </section>
+
+          {/* Separate Format Example Frame (YAML / JSON tabs) */}
+          <section
+            aria-label="Playlist Import Format Example"
+            className="rounded-lg border border-slate-700 bg-slate-950/90 overflow-hidden"
+          >
+            <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-950 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Code2 size={14} className="text-teal-400 shrink-0" />
+                <h3 className="text-[11px] font-bold uppercase tracking-widest text-teal-300">
+                  Complete Import Format Example
+                </h3>
+              </div>
+              <div
+                role="tablist"
+                aria-label="Format example tabs"
+                className="inline-flex rounded border border-slate-700 bg-slate-900 p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={exampleFormat === "yaml"}
+                  onClick={() => setExampleFormat("yaml")}
+                  className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                    exampleFormat === "yaml"
+                      ? "bg-teal-700 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  YAML
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={exampleFormat === "json"}
+                  onClick={() => setExampleFormat("json")}
+                  className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                    exampleFormat === "json"
+                      ? "bg-teal-700 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  JSON
+                </button>
+              </div>
+            </div>
+
+            <div className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-900/40 text-[11px] text-slate-400 space-y-1">
+              <p className="font-sans text-slate-300">
+                Paste into any LLM web chat with <strong className="text-teal-300">Copy as Markdown</strong> above (includes whichever format tab is selected) to generate ready-to-import playlists.
+              </p>
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
+                <span>
+                  <strong className="text-slate-300">IDs:</strong> <code>yt:</code> / <code>ytv:</code> / <code>sc:</code> / <code>pending:</code>
+                </span>
+                <span>
+                  <strong className="text-slate-300">pace:</strong> <code>slow|mid|driving</code>
+                </span>
+                <span>
+                  <strong className="text-slate-300">vocalStyle:</strong> <code>instrumental|sparse|vocal</code>
+                </span>
+                <span>
+                  <strong className="text-slate-300">tiers:</strong> <code>heavy|medium|deep</code>
+                </span>
+                <span>
+                  <strong className="text-slate-300">roles:</strong> <code>opener|anchor|bridge|peak|contrast|closer</code>
+                </span>
+                <span>
+                  <strong className="text-slate-300">timeSlot:</strong> <code>daybreak|midday|sundown|twilight</code>
+                </span>
+                <span>
+                  <strong className="text-slate-300">season:</strong> <code>clean-slate|thaw|open-road|haze|autumn|hearth</code>
+                </span>
+              </div>
+            </div>
+
+            <pre className="p-4 text-[11px] leading-relaxed text-slate-200 overflow-x-auto max-h-80 overflow-y-auto select-text">
+              <code>
+                {exampleFormat === "json"
+                  ? PLAYLIST_EXAMPLE_JSON
+                  : PLAYLIST_EXAMPLE_YAML}
+              </code>
+            </pre>
           </section>
         </div>
 

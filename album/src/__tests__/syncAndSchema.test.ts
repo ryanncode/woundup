@@ -10,6 +10,11 @@ import {
 } from "../sync/codec";
 import { buildAiPromptContext } from "../sync/promptContext";
 import {
+  PLAYLIST_EXAMPLE_JSON,
+  PLAYLIST_EXAMPLE_YAML,
+  buildPlaylistGuideMarkdown,
+} from "../sync/playlistGuide";
+import {
   normalizeTag,
   validateAndNormalizeLibrary,
 } from "../types/schema";
@@ -432,5 +437,27 @@ playlists:
     expect(
       merged.history.find((h) => h.id === "ev_shared_2")?.durationPlayedSeconds,
     ).toBe(1800);
+  });
+
+  it("ships schema-valid YAML and JSON guide examples and matches selected format in copied Markdown", () => {
+    const parsedYaml = parseLibraryText(PLAYLIST_EXAMPLE_YAML, "yaml");
+    expect(parsedYaml.warnings).toEqual([]);
+    expect(parsedYaml.document.albums).toHaveLength(2);
+    expect(parsedYaml.document.playlists).toHaveLength(1);
+
+    const parsedJson = parseLibraryText(PLAYLIST_EXAMPLE_JSON, "json");
+    expect(parsedJson.warnings).toEqual([]);
+    expect(parsedJson.document.albums).toHaveLength(2);
+    expect(parsedJson.document.playlists).toHaveLength(1);
+
+    const mdYaml = buildPlaylistGuideMarkdown("yaml");
+    expect(mdYaml).toContain("```yaml\n");
+    expect(mdYaml).not.toContain("```json\n");
+    expect(mdYaml).toContain(PLAYLIST_EXAMPLE_YAML);
+
+    const mdJson = buildPlaylistGuideMarkdown("json");
+    expect(mdJson).toContain("```json\n");
+    expect(mdJson).not.toContain("```yaml\n");
+    expect(mdJson).toContain(PLAYLIST_EXAMPLE_JSON);
   });
 });

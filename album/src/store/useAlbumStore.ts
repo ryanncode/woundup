@@ -44,6 +44,7 @@ import {
   moveAlbumToEdge,
   reorderPlaylistAlbums,
 } from "../rotation/scheduler";
+import { normalizeSkippedTrackUrls } from "../rotation/skipTracks";
 import {
   applySinglePlaylistDocument,
   buildLibraryDocument,
@@ -2452,9 +2453,19 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   },
 
   updateSettings: async (patch) => {
-    const next: AlbumSettings = { ...get().settings, ...patch };
+    const normalizedPatch: Partial<AlbumSettings> =
+      patch.skippedTrackUrls !== undefined
+        ? {
+            ...patch,
+            skippedTrackUrls: normalizeSkippedTrackUrls(patch.skippedTrackUrls),
+          }
+        : patch;
+    const next: AlbumSettings = { ...get().settings, ...normalizedPatch };
     set({ settings: next });
     await saveSettingsToDb(next);
+    if (patch.skippedTrackUrls !== undefined) {
+      scheduleAutoDiskSync(get, "library");
+    }
   },
 
   importLibraryDocument: async (
@@ -2487,11 +2498,34 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         ? "all"
         : state.activeView;
 
+    const incomingSkipped = doc.skippedTrackUrls
+      ? normalizeSkippedTrackUrls(doc.skippedTrackUrls)
+      : undefined;
+    let nextSettings = state.settings;
+    let settingsChanged = false;
+    if (mode === "replace" && incomingSkipped !== undefined) {
+      nextSettings = { ...state.settings, skippedTrackUrls: incomingSkipped };
+      settingsChanged = true;
+    } else if (incomingSkipped && incomingSkipped.length > 0) {
+      const mergedSkipped = normalizeSkippedTrackUrls([
+        ...state.settings.skippedTrackUrls,
+        ...incomingSkipped,
+      ]);
+      if (
+        mergedSkipped.length !== state.settings.skippedTrackUrls.length ||
+        mergedSkipped.some((u, i) => u !== state.settings.skippedTrackUrls[i])
+      ) {
+        nextSettings = { ...state.settings, skippedTrackUrls: mergedSkipped };
+        settingsChanged = true;
+      }
+    }
+
     set({
       albums: merged.albums,
       playlists: merged.playlists,
       savedQueries: merged.savedQueries,
       history: merged.history,
+      settings: nextSettings,
       selectedPlaylistId: nextSelectedPlaylistId,
       activeView: nextActiveView,
     });
@@ -2503,6 +2537,9 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       savedQueries: merged.savedQueries,
       history: includeIncomingHistory ? merged.history : undefined,
     });
+    if (settingsChanged) {
+      await saveSettingsToDb(nextSettings);
+    }
     await savePlaylistOrderToDb(merged.playlists.map((p) => p.id));
 
     if (!skipAutoSync) {
@@ -2614,6 +2651,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       playlists: state.playlists,
       savedQueries: state.savedQueries,
       playbackHistory: state.history,
+      skippedTrackUrls: state.settings.skippedTrackUrls,
       includeHistory: state.settings.includeHistoryInSyncFile,
     });
     const format = inferFormatFromFileName(handle.name);
@@ -2751,6 +2789,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       playlists: state.playlists,
       savedQueries: state.savedQueries,
       playbackHistory: state.history,
+      skippedTrackUrls: state.settings.skippedTrackUrls,
       includeHistory: state.settings.includeHistoryInSyncFile,
     });
     const format = inferFormatFromFileName(handle.name);

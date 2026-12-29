@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { applyPlaylistOrder } from "../rotation/dragReorder";
+import { normalizeSkippedTrackUrls } from "../rotation/skipTracks";
 import {
   AlbumRecord,
   AlbumSettings,
@@ -145,9 +146,12 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     db.get("meta", "shuffleCycles"),
   ]);
 
+  const rawSettings =
+    (settingsEntry?.value as Partial<AlbumSettings> | undefined) ?? {};
   const settings: AlbumSettings = {
     ...DEFAULT_ALBUM_SETTINGS,
-    ...((settingsEntry?.value as Partial<AlbumSettings> | undefined) ?? {}),
+    ...rawSettings,
+    skippedTrackUrls: normalizeSkippedTrackUrls(rawSettings.skippedTrackUrls),
   };
 
   const syncMeta: SyncMetadata =

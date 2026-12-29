@@ -41,6 +41,12 @@ import {
   type YTPlayerOptions,
 } from "../youtube/iframeApi";
 import { formatSessionDurationLabel } from "../rotation/scheduler";
+import {
+  buildSkippedTrackMatcher,
+  findNextPlayableYouTubeIndex,
+  findPrevPlayableYouTubeIndex,
+  type SkippedTrackMatcher,
+} from "../rotation/skipTracks";
 import type { ActiveSessionBlock } from "../store/useAlbumStore";
 import { EXTERNAL_PLATFORM_META, formatDuration } from "./shared";
 
@@ -62,6 +68,7 @@ interface PlayerDockProps {
   resumeTimeSeconds?: number;
   playerError: string | null;
   isOnline: boolean;
+  skippedTrackUrls?: string[];
   onPlayStateChange: (isPlaying: boolean) => void;
   onPlaybackTick: (payload: {
     secondsDelta: number;
@@ -79,6 +86,9 @@ interface PlayerDockProps {
   ) => Promise<void>;
   onSelectQueueAlbum: (albumId: string) => void;
   onQuickStartContext?: () => void;
+  onCurrentTrackChange?: (
+    track: { url: string; label?: string } | null,
+  ) => void;
 }
 
 function loadAlbumSource(
@@ -114,6 +124,159 @@ function loadAlbumSource(
   return false;
 }
 
+interface SkipGuardRef {
+  current: { key: string; atMs: number } | null;
+}
+
+function checkAndSkipBlockedYouTubeTrack(params: {
+  player: YTPlayerInstance;
+  album: AlbumRecord | null;
+  matcher: SkippedTrackMatcher;
+  sessionKeyVal: string | null;
+  guardRef: SkipGuardRef;
+  onAlbumEnded: () => Promise<void>;
+  onCurrentTrackChange?: (
+    track: { url: string; label?: string } | null,
+  ) => void;
+}): boolean {
+  const {
+    player,
+    album,
+    matcher,
+    sessionKeyVal,
+    guardRef,
+    onAlbumEnded,
+    onCurrentTrackChange,
+  } = params;
+  if (!album?.youtubePlaylistId) {
+    onCurrentTrackChange?.(null);
+    return false;
+  }
+  try {
+    const pl = player.getPlaylist();
+    const idx = player.getPlaylistIndex();
+    const videoData = player.getVideoData?.();
+    const videoId =
+      (videoData?.video_id && videoData.video_id.trim()) ||
+      (pl && idx >= 0 && idx < pl.length ? pl[idx] : undefined);
+
+    if (!videoId || !isValidYouTubeVideoId(videoId)) {
+      return false;
+    }
+
+    if (matcher.hasAny && matcher.matchesYouTubeVideoId(videoId)) {
+      const guardKey = `${sessionKeyVal ?? ""}::yt::${idx}::${videoId}`;
+      const now = Date.now();
+      if (
+        guardRef.current?.key === guardKey &&
+        now - guardRef.current.atMs < 1200
+      ) {
+        return true;
+      }
+      guardRef.current = { key: guardKey, atMs: now };
+
+      if (pl && pl.length > 0 && idx >= 0) {
+        const nextIdx = findNextPlayableYouTubeIndex(pl, idx + 1, matcher);
+        if (nextIdx === "end") {
+          player.stopVideo();
+          void onAlbumEnded();
+          return true;
+        }
+        player.playVideoAt(nextIdx);
+        return true;
+      }
+
+      player.nextVideo();
+      return true;
+    }
+
+    onCurrentTrackChange?.({
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      label: videoData?.title?.trim() || undefined,
+    });
+  } catch {
+    // ignore transient iframe readiness errors
+  }
+  return false;
+}
+
+function checkAndSkipBlockedSoundCloudTrack(params: {
+  widget: SCWidgetInstance;
+  album: AlbumRecord | null;
+  matcher: SkippedTrackMatcher;
+  sessionKeyVal: string | null;
+  guardRef: SkipGuardRef;
+  getCurrentIndex: () => number;
+  getSoundCount: () => number;
+  clearPendingResume: () => void;
+  onAlbumEnded: () => Promise<void>;
+  onCurrentTrackChange?: (
+    track: { url: string; label?: string } | null,
+  ) => void;
+}): void {
+  const {
+    widget,
+    album,
+    matcher,
+    sessionKeyVal,
+    guardRef,
+    getCurrentIndex,
+    getSoundCount,
+    clearPendingResume,
+    onAlbumEnded,
+    onCurrentTrackChange,
+  } = params;
+  if (!album?.soundcloudUrl || !isSoundCloudSetUrl(album.soundcloudUrl)) {
+    onCurrentTrackChange?.(null);
+    return;
+  }
+  if (!widget.getCurrentSound) return;
+  try {
+    widget.getCurrentSound((sound) => {
+      const trackUrl = sound?.permalink_url;
+      if (!trackUrl) return;
+
+      if (matcher.hasAny && matcher.matchesSoundCloudUrl(trackUrl)) {
+        const idx = getCurrentIndex();
+        const guardKey = `${sessionKeyVal ?? ""}::sc::${idx}::${trackUrl.toLowerCase()}`;
+        const now = Date.now();
+        if (
+          guardRef.current?.key === guardKey &&
+          now - guardRef.current.atMs < 1200
+        ) {
+          return;
+        }
+        guardRef.current = { key: guardKey, atMs: now };
+        clearPendingResume();
+
+        const count = getSoundCount();
+        if (count > 0 && idx >= count - 1) {
+          try {
+            widget.pause();
+          } catch {
+            // ignore
+          }
+          void onAlbumEnded();
+          return;
+        }
+        try {
+          widget.next();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      onCurrentTrackChange?.({
+        url: trackUrl,
+        label: sound?.title?.trim() || undefined,
+      });
+    });
+  } catch {
+    // ignore transient widget readiness exceptions
+  }
+}
+
 export function PlayerDock({
   currentAlbum,
   activePlaylist,
@@ -132,6 +295,7 @@ export function PlayerDock({
   resumeTimeSeconds = 0,
   playerError,
   isOnline,
+  skippedTrackUrls,
   onPlayStateChange,
   onPlaybackTick,
   onAlbumEnded,
@@ -140,6 +304,7 @@ export function PlayerDock({
   onStepRotation,
   onSelectQueueAlbum,
   onQuickStartContext,
+  onCurrentTrackChange,
 }: PlayerDockProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
@@ -155,6 +320,7 @@ export function PlayerDock({
   } | null>(null);
   const readyRef = useRef(false);
   const autoRetriedSessionRef = useRef<string | null>(null);
+  const lastSkippedGuardRef = useRef<{ key: string; atMs: number } | null>(null);
   const verifiedRef = useRef<Set<string>>(new Set());
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -192,16 +358,23 @@ export function PlayerDock({
         : null
     : null;
 
+  const skippedMatcher = useMemo(
+    () => buildSkippedTrackMatcher(skippedTrackUrls ?? []),
+    [skippedTrackUrls],
+  );
+
   // Latest state/callback refs for YT.Player event handlers
   const callbacksRef = useRef({
     currentAlbum,
     resumeTrackIndex,
     resumeTimeSeconds,
+    skippedMatcher,
     onPlayStateChange,
     onPlaybackTick,
     onAlbumEnded,
     onPlayerError,
     onAlbumVerified,
+    onCurrentTrackChange,
   });
 
   useEffect(() => {
@@ -209,11 +382,13 @@ export function PlayerDock({
       currentAlbum,
       resumeTrackIndex,
       resumeTimeSeconds,
+      skippedMatcher,
       onPlayStateChange,
       onPlaybackTick,
       onAlbumEnded,
       onPlayerError,
       onAlbumVerified,
+      onCurrentTrackChange,
     };
   });
 
@@ -350,6 +525,24 @@ export function PlayerDock({
           clearPlaybackWatchdog();
         } else if (ev.data === YTPlayerState.BUFFERING) {
           schedulePlaybackWatchdog();
+        }
+
+        if (
+          ev.data === YTPlayerState.UNSTARTED ||
+          ev.data === YTPlayerState.BUFFERING ||
+          ev.data === YTPlayerState.CUED ||
+          ev.data === YTPlayerState.PLAYING
+        ) {
+          const skipped = checkAndSkipBlockedYouTubeTrack({
+            player: ev.target,
+            album: cb.currentAlbum,
+            matcher: cb.skippedMatcher,
+            sessionKeyVal: effectiveSessionKey,
+            guardRef: lastSkippedGuardRef,
+            onAlbumEnded: cb.onAlbumEnded,
+            onCurrentTrackChange: cb.onCurrentTrackChange,
+          });
+          if (skipped) return;
         }
 
         if (ev.data === YTPlayerState.PLAYING) {
@@ -638,6 +831,24 @@ export function PlayerDock({
             }
           }
           const activeAlb = cb.currentAlbum;
+          if (activeAlb && isSoundCloudSetUrl(activeAlb.soundcloudUrl)) {
+            checkAndSkipBlockedSoundCloudTrack({
+              widget,
+              album: activeAlb,
+              matcher: cb.skippedMatcher,
+              sessionKeyVal: effectiveSessionKey,
+              guardRef: lastSkippedGuardRef,
+              getCurrentIndex: () => scCurrentIndexRef.current,
+              getSoundCount: () => scSoundCountRef.current,
+              clearPendingResume: () => {
+                scPendingResumeRef.current = null;
+              },
+              onAlbumEnded: cb.onAlbumEnded,
+              onCurrentTrackChange: cb.onCurrentTrackChange,
+            });
+          } else {
+            cb.onCurrentTrackChange?.(null);
+          }
           if (activeAlb && !verifiedRef.current.has(activeAlb.id)) {
             verifiedRef.current.add(activeAlb.id);
             void cb.onAlbumVerified(activeAlb.id);
@@ -776,6 +987,42 @@ export function PlayerDock({
     };
   }, [effectiveSessionKey, isOnline, provider]);
 
+  // Immediately skip if the user adds the currently playing playlist track to the global skip list
+  useEffect(() => {
+    if (!currentAlbum) {
+      callbacksRef.current.onCurrentTrackChange?.(null);
+      return;
+    }
+    if (!readyRef.current || !skippedMatcher.hasAny) return;
+    const cb = callbacksRef.current;
+    if (provider === "youtube" && playerRef.current) {
+      checkAndSkipBlockedYouTubeTrack({
+        player: playerRef.current,
+        album: currentAlbum,
+        matcher: skippedMatcher,
+        sessionKeyVal: effectiveSessionKey,
+        guardRef: lastSkippedGuardRef,
+        onAlbumEnded: cb.onAlbumEnded,
+        onCurrentTrackChange: cb.onCurrentTrackChange,
+      });
+    } else if (provider === "soundcloud" && scWidgetRef.current) {
+      checkAndSkipBlockedSoundCloudTrack({
+        widget: scWidgetRef.current,
+        album: currentAlbum,
+        matcher: skippedMatcher,
+        sessionKeyVal: effectiveSessionKey,
+        guardRef: lastSkippedGuardRef,
+        getCurrentIndex: () => scCurrentIndexRef.current,
+        getSoundCount: () => scSoundCountRef.current,
+        clearPendingResume: () => {
+          scPendingResumeRef.current = null;
+        },
+        onAlbumEnded: cb.onAlbumEnded,
+        onCurrentTrackChange: cb.onCurrentTrackChange,
+      });
+    }
+  }, [skippedMatcher, currentAlbum, provider, effectiveSessionKey]);
+
   // Poll playback time & track index while playing (YouTube only; SoundCloud pushes PLAY_PROGRESS)
   useEffect(() => {
     if (!isPlaying || !currentAlbum || provider !== "youtube") return;
@@ -784,13 +1031,27 @@ export function PlayerDock({
       if (!player || !readyRef.current) return;
       try {
         if (player.getPlayerState() !== YTPlayerState.PLAYING) return;
+        const cb = callbacksRef.current;
+        if (
+          checkAndSkipBlockedYouTubeTrack({
+            player,
+            album: cb.currentAlbum,
+            matcher: cb.skippedMatcher,
+            sessionKeyVal: effectiveSessionKey,
+            guardRef: lastSkippedGuardRef,
+            onAlbumEnded: cb.onAlbumEnded,
+            onCurrentTrackChange: cb.onCurrentTrackChange,
+          })
+        ) {
+          return;
+        }
         const trackTime = player.getCurrentTime() || 0;
         const trackDur = player.getDuration() || 0;
         const pl = player.getPlaylist();
         const idx = pl ? Math.max(0, player.getPlaylistIndex()) : 0;
         const count = pl ? pl.length : 1;
 
-        void callbacksRef.current.onPlaybackTick({
+        void cb.onPlaybackTick({
           secondsDelta: 1,
           trackIndex: idx,
           trackTimeSeconds: trackTime,
@@ -802,7 +1063,7 @@ export function PlayerDock({
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [isPlaying, currentAlbum, provider]);
+  }, [isPlaying, currentAlbum, provider, effectiveSessionKey]);
 
   if (!currentAlbum) {
     if (!hasPlayableInContext) return null;
@@ -882,6 +1143,27 @@ export function PlayerDock({
     const player = playerRef.current;
     if (!player) return;
     if (currentAlbum?.youtubePlaylistId) {
+      if (skippedMatcher.hasAny) {
+        try {
+          const pl = player.getPlaylist();
+          const idx = player.getPlaylistIndex();
+          if (pl && pl.length > 0 && idx > 0) {
+            const prevIdx = findPrevPlayableYouTubeIndex(
+              pl,
+              idx - 1,
+              skippedMatcher,
+            );
+            if (prevIdx === "start") {
+              player.seekTo(0, true);
+              return;
+            }
+            player.playVideoAt(prevIdx);
+            return;
+          }
+        } catch {
+          // fall back to previousVideo()
+        }
+      }
       player.previousVideo();
     } else {
       player.seekTo(0, true);
@@ -902,6 +1184,28 @@ export function PlayerDock({
     const player = playerRef.current;
     if (!player) return;
     if (currentAlbum?.youtubePlaylistId) {
+      if (skippedMatcher.hasAny) {
+        try {
+          const pl = player.getPlaylist();
+          const idx = player.getPlaylistIndex();
+          if (pl && pl.length > 0 && idx >= 0) {
+            const nextIdx = findNextPlayableYouTubeIndex(
+              pl,
+              idx + 1,
+              skippedMatcher,
+            );
+            if (nextIdx === "end") {
+              player.stopVideo();
+              void onAlbumEnded();
+              return;
+            }
+            player.playVideoAt(nextIdx);
+            return;
+          }
+        } catch {
+          // fall back to nextVideo()
+        }
+      }
       player.nextVideo();
     }
   }

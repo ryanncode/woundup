@@ -1,4 +1,5 @@
 import YAML from "yaml";
+import { normalizeSkippedTrackUrls } from "../rotation/skipTracks";
 import {
   AlbumRecord,
   GenrePlaylist,
@@ -80,8 +81,10 @@ export function buildLibraryDocument(params: {
   playlists: GenrePlaylist[];
   savedQueries?: SavedTagQuery[];
   playbackHistory?: PlaybackEvent[];
+  skippedTrackUrls?: string[];
   includeHistory?: boolean;
 }): LibraryDocument {
+  const skippedTrackUrls = normalizeSkippedTrackUrls(params.skippedTrackUrls);
   return {
     version: LIBRARY_SCHEMA_VERSION,
     updatedAt: new Date().toISOString(),
@@ -95,6 +98,7 @@ export function buildLibraryDocument(params: {
     params.playbackHistory.length > 0
       ? { playbackHistory: params.playbackHistory }
       : {}),
+    ...(skippedTrackUrls.length > 0 ? { skippedTrackUrls } : {}),
   };
 }
 
@@ -116,6 +120,10 @@ export function serializeLibrary(
     plainPayload.playbackHistory = doc.playbackHistory.map((h) =>
       cleanUndefined({ ...h }),
     );
+  }
+  const normalizedSkipped = normalizeSkippedTrackUrls(doc.skippedTrackUrls);
+  if (normalizedSkipped.length > 0) {
+    plainPayload.skippedTrackUrls = normalizedSkipped;
   }
 
   if (format === "json") {
@@ -158,6 +166,19 @@ export function parseLibraryText(
   }
 
   const { document, warnings } = validateAndNormalizeLibrary(parsed);
+  if (document.skippedTrackUrls) {
+    const normalized = normalizeSkippedTrackUrls(document.skippedTrackUrls);
+    if (normalized.length < document.skippedTrackUrls.length) {
+      warnings.push(
+        `Ignored ${document.skippedTrackUrls.length - normalized.length} invalid or duplicate skippedTrackUrls entry(s).`,
+      );
+    }
+    if (normalized.length > 0) {
+      document.skippedTrackUrls = normalized;
+    } else {
+      delete document.skippedTrackUrls;
+    }
+  }
   return {
     document,
     warnings,

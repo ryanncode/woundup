@@ -54,6 +54,7 @@ export interface SCSoundObject {
   id?: number;
   title?: string;
   duration?: number;
+  permalink_url?: string;
 }
 
 export interface SCWidgetInstance {
@@ -71,6 +72,7 @@ export interface SCWidgetInstance {
   prev: () => void;
   getPosition: (callback: (ms: number) => void) => void;
   getDuration: (callback: (ms: number) => void) => void;
+  getCurrentSound?: (callback: (sound: SCSoundObject | null) => void) => void;
   getCurrentSoundIndex: (callback: (index: number) => void) => void;
   getSounds: (callback: (sounds: SCSoundObject[]) => void) => void;
   isPaused: (callback: (paused: boolean) => void) => void;
