@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { applyPlaylistOrder } from "../rotation/dragReorder";
 import { normalizeSkippedTrackUrls } from "../rotation/skipTracks";
+import type { RemoteSyncConfig } from "../sync/remoteSync";
 import {
   AlbumRecord,
   AlbumSettings,
@@ -99,6 +100,7 @@ export interface PersistedAlbumState {
   history: PlaybackEvent[];
   settings: AlbumSettings;
   syncMeta: SyncMetadata;
+  remoteSync: RemoteSyncConfig;
   uiState?: PersistedUiState;
   defaultsSeeded?: boolean;
   playlistOrder?: string[];
@@ -129,6 +131,7 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     history,
     settingsEntry,
     syncMetaEntry,
+    remoteSyncEntry,
     uiStateEntry,
     defaultsSeededEntry,
     playlistOrderEntry,
@@ -140,6 +143,7 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     db.getAll("history"),
     db.get("meta", "settings"),
     db.get("meta", "syncMeta"),
+    db.get("meta", "remoteSyncConfig"),
     db.get("meta", "uiState"),
     db.get("meta", "defaultsSeeded"),
     db.get("meta", "playlistOrder"),
@@ -156,6 +160,9 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
 
   const syncMeta: SyncMetadata =
     (syncMetaEntry?.value as SyncMetadata | undefined) ?? {};
+
+  const remoteSync: RemoteSyncConfig =
+    (remoteSyncEntry?.value as RemoteSyncConfig | undefined) ?? {};
 
   const uiState = uiStateEntry?.value as PersistedUiState | undefined;
 
@@ -181,6 +188,7 @@ export async function loadPersistedState(): Promise<PersistedAlbumState> {
     ),
     settings,
     syncMeta,
+    remoteSync,
     uiState,
     defaultsSeeded: Boolean(defaultsSeededEntry?.value),
     playlistOrder,
@@ -282,6 +290,13 @@ export async function saveSettingsToDb(settings: AlbumSettings): Promise<void> {
 export async function saveSyncMetaToDb(syncMeta: SyncMetadata): Promise<void> {
   const db = await getDb();
   await db.put("meta", { key: "syncMeta", value: syncMeta });
+}
+
+export async function saveRemoteSyncConfigToDb(
+  config: RemoteSyncConfig,
+): Promise<void> {
+  const db = await getDb();
+  await db.put("meta", { key: "remoteSyncConfig", value: config });
 }
 
 export async function saveUiStateToDb(

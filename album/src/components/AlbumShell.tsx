@@ -295,10 +295,18 @@ export function AlbumShell({
                       : "Data, Sync & Settings"}
               </span>
               <span className="sm:hidden text-[10px] text-slate-200">
-                {store.syncMeta.linkedFileName ? "Sync" : "Settings"}
+                {store.syncMeta.linkedFileName ||
+                store.remoteSync.localHelper?.enabled ||
+                store.remoteSync.github?.enabled
+                  ? "Sync"
+                  : "Settings"}
               </span>
               <span className="hidden sm:inline text-[9px] text-teal-400">
-                {store.syncMeta.linkedFileName ? "Sync" : "Local"}
+                {store.syncMeta.linkedFileName ||
+                store.remoteSync.localHelper?.enabled ||
+                store.remoteSync.github?.enabled
+                  ? "Sync"
+                  : "Local"}
               </span>
             </button>
           </div>
@@ -307,6 +315,8 @@ export function AlbumShell({
         {/* Sync Notices / External Disk Alerts */}
         {(!store.isOnline ||
           store.diskModifiedExternally ||
+          store.localHelperModifiedExternally ||
+          store.githubModifiedExternally ||
           store.diskNeedsReconnect ||
           store.sessionEndAlert ||
           store.syncNotice) && (
@@ -381,6 +391,48 @@ export function AlbumShell({
                   className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold uppercase"
                 >
                   Load Disk Changes
+                </button>
+              </div>
+            )}
+
+            {store.localHelperModifiedExternally && (
+              <div className="px-3 py-2 rounded bg-amber-950/70 border border-amber-600/80 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  Local Helper file{" "}
+                  <strong>
+                    {store.remoteSync.localHelper?.fileName ?? "library"}
+                  </strong>{" "}
+                  changed externally (Syncthing / IDE).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void store.pullFromLocalHelper("merge")}
+                  className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold uppercase"
+                >
+                  Pull Local Helper Changes
+                </button>
+              </div>
+            )}
+
+            {store.githubModifiedExternally && (
+              <div className="px-3 py-2 rounded bg-amber-950/70 border border-amber-600/80 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  GitHub file{" "}
+                  <strong>
+                    {store.remoteSync.github?.owner}/
+                    {store.remoteSync.github?.repo}:
+                    {store.remoteSync.github?.path}
+                  </strong>{" "}
+                  changed remotely.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void store.pullFromGitHub("merge")}
+                  className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold uppercase"
+                >
+                  Pull GitHub Changes
                 </button>
               </div>
             )}
@@ -698,9 +750,12 @@ export function AlbumShell({
           currentPlayingTrackUrl={currentPlayingTrack?.url ?? null}
           currentPlayingTrackLabel={currentPlayingTrack?.label ?? null}
           syncMeta={store.syncMeta}
+          remoteSync={store.remoteSync}
           hasLinkedFile={Boolean(store.linkedFileHandle)}
           diskNeedsReconnect={store.diskNeedsReconnect}
           diskModifiedExternally={store.diskModifiedExternally}
+          localHelperModifiedExternally={store.localHelperModifiedExternally}
+          githubModifiedExternally={store.githubModifiedExternally}
           onClose={() => setSyncModalOpen(false)}
           onOpenMarkdownImport={() => setMarkdownModalOpen(true)}
           onUpdateSettings={store.updateSettings}
@@ -711,6 +766,16 @@ export function AlbumShell({
           onUnlinkFile={store.unlinkDiskFile}
           onSyncFromDisk={store.syncFromDisk}
           onSyncToDisk={store.syncToDisk}
+          onConnectLocalHelper={store.connectLocalHelper}
+          onDisconnectLocalHelper={store.disconnectLocalHelper}
+          onUpdateLocalHelperOptions={store.updateLocalHelperOptions}
+          onPullFromLocalHelper={store.pullFromLocalHelper}
+          onPushToLocalHelper={store.pushToLocalHelper}
+          onConnectGitHubSync={store.connectGitHubSync}
+          onDisconnectGitHubSync={store.disconnectGitHubSync}
+          onUpdateGitHubSyncOptions={store.updateGitHubSyncOptions}
+          onPullFromGitHub={store.pullFromGitHub}
+          onPushToGitHub={store.pushToGitHub}
           onCleanOrphanedAlbums={store.cleanOrphanedAlbums}
           onClearLibrary={store.clearLibrary}
         />

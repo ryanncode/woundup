@@ -18,6 +18,7 @@ import {
   replaceLibraryCollections,
   saveFileHandleToDb,
   savePlaylistOrderToDb,
+  saveRemoteSyncConfigToDb,
   saveSettingsToDb,
   saveShuffleCyclesToDb,
   saveSyncMetaToDb,
@@ -65,6 +66,19 @@ import {
   writeLibraryFile,
   type ExtendedFileSystemFileHandle,
 } from "../sync/fileAccess";
+import {
+  checkGitHubModified,
+  checkLocalHelperModified,
+  fetchGitHubLibrary,
+  fetchLocalHelperLibrary,
+  pushGitHubLibrary,
+  pushLocalHelperLibrary,
+  validateGitHubSyncInput,
+  validateLocalHelperUrl,
+  type GitHubSyncMeta,
+  type LocalHelperSyncMeta,
+  type RemoteSyncConfig,
+} from "../sync/remoteSync";
 import {
   DEFAULT_ALBUM_SETTINGS,
   buildSourceUrl,
@@ -220,9 +234,12 @@ interface AlbumStoreState {
   history: PlaybackEvent[];
   settings: AlbumSettings;
   syncMeta: SyncMetadata;
+  remoteSync: RemoteSyncConfig;
   linkedFileHandle: ExtendedFileSystemFileHandle | null;
   diskNeedsReconnect: boolean;
   diskModifiedExternally: boolean;
+  localHelperModifiedExternally: boolean;
+  githubModifiedExternally: boolean;
   syncNotice: string | null;
 
   activeView: ActiveView;
@@ -461,10 +478,36 @@ interface AlbumStoreState {
   unlinkDiskFile: () => Promise<void>;
   syncFromDisk: (mode?: "merge" | "replace") => Promise<MergeSummary | null>;
   syncToDisk: (options?: { force?: boolean }) => Promise<boolean>;
+  connectLocalHelper: (input: {
+    url: string;
+    token: string;
+    autoSync: boolean;
+  }) => Promise<{ summary: MergeSummary | null; createdFile: boolean }>;
+  disconnectLocalHelper: () => Promise<void>;
+  updateLocalHelperOptions: (patch: { autoSync?: boolean }) => Promise<void>;
+  pullFromLocalHelper: (
+    mode?: "merge" | "replace",
+  ) => Promise<MergeSummary | null>;
+  pushToLocalHelper: (options?: { force?: boolean }) => Promise<boolean>;
+  connectGitHubSync: (input: {
+    owner: string;
+    repo: string;
+    branch: string;
+    path: string;
+    token: string;
+    autoSync: boolean;
+  }) => Promise<{ summary: MergeSummary | null; createdFile: boolean }>;
+  disconnectGitHubSync: () => Promise<void>;
+  updateGitHubSyncOptions: (patch: { autoSync?: boolean }) => Promise<void>;
+  pullFromGitHub: (mode?: "merge" | "replace") => Promise<MergeSummary | null>;
+  pushToGitHub: (options?: { force?: boolean }) => Promise<boolean>;
   checkDiskForExternalChanges: () => Promise<boolean>;
 }
 
 let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let autoLocalHelperTimer: ReturnType<typeof setTimeout> | null = null;
+let autoGitHubSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let lastGitHubCheckMs = 0;
 let autoSkipTimer: ReturnType<typeof setTimeout> | null = null;
 let lastHistoryWriteMs = 0;
 
@@ -522,22 +565,45 @@ function scheduleAutoDiskSync(
   reason: "library" | "history",
 ) {
   const state = get();
-  if (
-    !state.linkedFileHandle ||
-    state.diskNeedsReconnect ||
-    state.diskModifiedExternally
-  ) {
-    return;
-  }
-  if (!state.syncMeta.autoSyncOnSave) return;
   if (reason === "history" && !state.settings.includeHistoryInSyncFile) return;
 
-  if (autoSyncTimer) clearTimeout(autoSyncTimer);
-  autoSyncTimer = setTimeout(() => {
-    void get().syncToDisk().catch(() => {
-      // Surfaced via syncNotice if permission lapses
-    });
-  }, 600);
+  if (
+    state.linkedFileHandle &&
+    !state.diskNeedsReconnect &&
+    !state.diskModifiedExternally &&
+    state.syncMeta.autoSyncOnSave
+  ) {
+    if (autoSyncTimer) clearTimeout(autoSyncTimer);
+    autoSyncTimer = setTimeout(() => {
+      void get().syncToDisk().catch(() => {
+        // Surfaced via syncNotice if permission lapses
+      });
+    }, 600);
+  }
+
+  const helper = state.remoteSync?.localHelper;
+  if (
+    helper?.enabled &&
+    helper.autoSync &&
+    !state.localHelperModifiedExternally
+  ) {
+    if (autoLocalHelperTimer) clearTimeout(autoLocalHelperTimer);
+    autoLocalHelperTimer = setTimeout(() => {
+      void get().pushToLocalHelper().catch(() => {
+        // Local helper may be offline; user can push manually later
+      });
+    }, 600);
+  }
+
+  const gh = state.remoteSync?.github;
+  if (gh?.enabled && gh.autoSync && !state.githubModifiedExternally) {
+    if (autoGitHubSyncTimer) clearTimeout(autoGitHubSyncTimer);
+    autoGitHubSyncTimer = setTimeout(() => {
+      void get().pushToGitHub().catch(() => {
+        // Surfaced on manual push if offline or token expired
+      });
+    }, 2500);
+  }
 }
 
 function getStatsMapFromState(
@@ -713,9 +779,12 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   history: [],
   settings: DEFAULT_ALBUM_SETTINGS,
   syncMeta: {},
+  remoteSync: {},
   linkedFileHandle: null,
   diskNeedsReconnect: false,
   diskModifiedExternally: false,
+  localHelperModifiedExternally: false,
+  githubModifiedExternally: false,
   syncNotice: null,
 
   activeView: "playlist",
@@ -821,6 +890,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         history: persisted.history,
         settings: persisted.settings,
         syncMeta: persisted.syncMeta,
+        remoteSync: persisted.remoteSync ?? {},
         shuffleCycles: persisted.shuffleCycles ?? {},
         linkedFileHandle: extHandle,
         diskNeedsReconnect,
@@ -2809,20 +2879,435 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     return true;
   },
 
-  checkDiskForExternalChanges: async () => {
-    const state = get();
-    if (!state.linkedFileHandle || state.diskNeedsReconnect) return false;
-    try {
-      const check = await checkDiskFileModified(
-        state.linkedFileHandle,
-        state.syncMeta.lastFileModifiedMs,
+  connectLocalHelper: async (input) => {
+    const cleanUrl = validateLocalHelperUrl(input.url);
+    const cleanToken = input.token.trim();
+    if (!cleanToken) {
+      throw new Error("Enter the sync token printed by local-sync-helper.mjs.");
+    }
+
+    const remote = await fetchLocalHelperLibrary({
+      url: cleanUrl,
+      token: cleanToken,
+    });
+
+    let summary: MergeSummary | null = null;
+    let createdFile = false;
+    let lastEtag = remote.etag ?? undefined;
+    let lastMtimeMs = remote.mtimeMs ?? undefined;
+    let fileName = remote.fileName;
+
+    if (remote.exists && remote.text.trim()) {
+      const parsed = parseLibraryText(remote.text, remote.format);
+      const hasIncomingHistory = Boolean(
+        parsed.document.playbackHistory?.length,
       );
-      if (check.modified !== state.diskModifiedExternally) {
-        set({ diskModifiedExternally: check.modified });
+      summary = await get().importLibraryDocument(
+        parsed.document,
+        "merge",
+        hasIncomingHistory,
+        true,
+      );
+    } else {
+      const latest = get();
+      const doc = buildLibraryDocument({
+        albums: latest.albums,
+        playlists: latest.playlists,
+        savedQueries: latest.savedQueries,
+        playbackHistory: latest.history,
+        skippedTrackUrls: latest.settings.skippedTrackUrls,
+        includeHistory: latest.settings.includeHistoryInSyncFile,
+      });
+      const content = serializeLibrary(doc, remote.format);
+      const writeRes = await pushLocalHelperLibrary(
+        { url: cleanUrl, token: cleanToken },
+        content,
+        { force: true },
+      );
+      if (!writeRes.conflict) {
+        lastEtag = writeRes.etag;
+        lastMtimeMs = writeRes.mtimeMs;
+        fileName = writeRes.fileName;
+        createdFile = true;
       }
-      return check.modified;
-    } catch {
+    }
+
+    const nextHelper: LocalHelperSyncMeta = {
+      enabled: true,
+      url: cleanUrl,
+      token: cleanToken,
+      autoSync: input.autoSync,
+      fileName,
+      lastSyncedAt: new Date().toISOString(),
+      lastEtag,
+      lastMtimeMs,
+    };
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      localHelper: nextHelper,
+    };
+    set({
+      remoteSync: nextRemote,
+      localHelperModifiedExternally: false,
+      syncNotice: createdFile
+        ? `Connected Local Helper and created "${fileName}".`
+        : `Connected Local Helper ("${fileName}").`,
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+    return { summary, createdFile };
+  },
+
+  disconnectLocalHelper: async () => {
+    if (autoLocalHelperTimer) {
+      clearTimeout(autoLocalHelperTimer);
+      autoLocalHelperTimer = null;
+    }
+    const nextRemote: RemoteSyncConfig = { ...get().remoteSync };
+    delete nextRemote.localHelper;
+    set({
+      remoteSync: nextRemote,
+      localHelperModifiedExternally: false,
+      syncNotice: "Disconnected Local Sync Helper.",
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+  },
+
+  updateLocalHelperOptions: async (patch) => {
+    const current = get().remoteSync.localHelper;
+    if (!current) return;
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      localHelper: { ...current, ...patch },
+    };
+    set({ remoteSync: nextRemote });
+    await saveRemoteSyncConfigToDb(nextRemote);
+  },
+
+  pullFromLocalHelper: async (mode = "merge") => {
+    const helper = get().remoteSync.localHelper;
+    if (!helper?.enabled) return null;
+    const remote = await fetchLocalHelperLibrary(helper);
+    if (!remote.exists || !remote.text.trim()) {
+      throw new Error(`Local helper file "${remote.fileName}" is empty.`);
+    }
+    const parsed = parseLibraryText(remote.text, remote.format);
+    const shouldIncludeHistory =
+      get().settings.includeHistoryInSyncFile ||
+      Boolean(parsed.document.playbackHistory?.length);
+    const summary = await get().importLibraryDocument(
+      parsed.document,
+      mode,
+      shouldIncludeHistory,
+      true,
+    );
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      localHelper: {
+        ...helper,
+        fileName: remote.fileName,
+        lastSyncedAt: new Date().toISOString(),
+        lastEtag: remote.etag ?? helper.lastEtag,
+        lastMtimeMs: remote.mtimeMs ?? helper.lastMtimeMs,
+      },
+    };
+    const historySuffix =
+      summary.historyAdded > 0 ? `, +${summary.historyAdded} history` : "";
+    set({
+      remoteSync: nextRemote,
+      localHelperModifiedExternally: false,
+      syncNotice: `Pulled "${remote.fileName}" from Local Helper (+${summary.albumsAdded} albums, ${summary.albumsUpdated} updated${historySuffix}).`,
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+    return summary;
+  },
+
+  pushToLocalHelper: async (options) => {
+    const state = get();
+    const helper = state.remoteSync.localHelper;
+    if (!helper?.enabled) return false;
+
+    const format = inferFormatFromFileName(
+      helper.fileName ?? "woundup-albums.yaml",
+    );
+    const doc = buildLibraryDocument({
+      albums: state.albums,
+      playlists: state.playlists,
+      savedQueries: state.savedQueries,
+      playbackHistory: state.history,
+      skippedTrackUrls: state.settings.skippedTrackUrls,
+      includeHistory: state.settings.includeHistoryInSyncFile,
+    });
+    const content = serializeLibrary(doc, format);
+    const writeRes = await pushLocalHelperLibrary(helper, content, {
+      expectedEtag: options?.force ? undefined : helper.lastEtag,
+      force: options?.force,
+    });
+
+    if (writeRes.conflict) {
+      if (autoLocalHelperTimer) {
+        clearTimeout(autoLocalHelperTimer);
+        autoLocalHelperTimer = null;
+      }
+      set({
+        localHelperModifiedExternally: true,
+        syncNotice: `Paused Local Helper save: "${helper.fileName ?? "library"}" changed externally. Pull first to avoid overwriting newer edits.`,
+      });
       return false;
     }
+
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      localHelper: {
+        ...helper,
+        fileName: writeRes.fileName,
+        lastSyncedAt: new Date().toISOString(),
+        lastEtag: writeRes.etag,
+        lastMtimeMs: writeRes.mtimeMs,
+      },
+    };
+    set({
+      remoteSync: nextRemote,
+      localHelperModifiedExternally: false,
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+    return true;
+  },
+
+  connectGitHubSync: async (input) => {
+    const validated = validateGitHubSyncInput(input);
+    const remote = await fetchGitHubLibrary(validated);
+
+    let summary: MergeSummary | null = null;
+    let createdFile = false;
+    let lastSha = remote.sha ?? undefined;
+
+    if (remote.exists && remote.text.trim()) {
+      const parsed = parseLibraryText(remote.text, remote.format);
+      const hasIncomingHistory = Boolean(
+        parsed.document.playbackHistory?.length,
+      );
+      summary = await get().importLibraryDocument(
+        parsed.document,
+        "merge",
+        hasIncomingHistory,
+        true,
+      );
+    } else {
+      const latest = get();
+      const doc = buildLibraryDocument({
+        albums: latest.albums,
+        playlists: latest.playlists,
+        savedQueries: latest.savedQueries,
+        playbackHistory: latest.history,
+        skippedTrackUrls: latest.settings.skippedTrackUrls,
+        includeHistory: latest.settings.includeHistoryInSyncFile,
+      });
+      const content = serializeLibrary(doc, remote.format);
+      const writeRes = await pushGitHubLibrary(validated, content, {
+        expectedSha: remote.sha,
+        message: "chore(woundup): initialize album library",
+      });
+      if (writeRes.conflict) {
+        throw new Error(
+          "GitHub file changed while connecting. Retry connecting to pull the latest version.",
+        );
+      }
+      lastSha = writeRes.sha;
+      createdFile = true;
+    }
+
+    const nextGh: GitHubSyncMeta = {
+      enabled: true,
+      ...validated,
+      autoSync: input.autoSync,
+      lastSyncedAt: new Date().toISOString(),
+      lastSha,
+    };
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      github: nextGh,
+    };
+    set({
+      remoteSync: nextRemote,
+      githubModifiedExternally: false,
+      syncNotice: createdFile
+        ? `Connected GitHub (${validated.owner}/${validated.repo}) and created "${validated.path}".`
+        : `Connected GitHub (${validated.owner}/${validated.repo}:${validated.path}).`,
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+    return { summary, createdFile };
+  },
+
+  disconnectGitHubSync: async () => {
+    if (autoGitHubSyncTimer) {
+      clearTimeout(autoGitHubSyncTimer);
+      autoGitHubSyncTimer = null;
+    }
+    const nextRemote: RemoteSyncConfig = { ...get().remoteSync };
+    delete nextRemote.github;
+    set({
+      remoteSync: nextRemote,
+      githubModifiedExternally: false,
+      syncNotice: "Disconnected GitHub Repo Sync.",
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+  },
+
+  updateGitHubSyncOptions: async (patch) => {
+    const current = get().remoteSync.github;
+    if (!current) return;
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      github: { ...current, ...patch },
+    };
+    set({ remoteSync: nextRemote });
+    await saveRemoteSyncConfigToDb(nextRemote);
+  },
+
+  pullFromGitHub: async (mode = "merge") => {
+    const gh = get().remoteSync.github;
+    if (!gh?.enabled) return null;
+    const remote = await fetchGitHubLibrary(gh);
+    if (!remote.exists || !remote.text.trim()) {
+      throw new Error(
+        `GitHub file "${gh.owner}/${gh.repo}:${gh.path}" does not exist or is empty.`,
+      );
+    }
+    const parsed = parseLibraryText(remote.text, remote.format);
+    const shouldIncludeHistory =
+      get().settings.includeHistoryInSyncFile ||
+      Boolean(parsed.document.playbackHistory?.length);
+    const summary = await get().importLibraryDocument(
+      parsed.document,
+      mode,
+      shouldIncludeHistory,
+      true,
+    );
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      github: {
+        ...gh,
+        lastSyncedAt: new Date().toISOString(),
+        lastSha: remote.sha ?? gh.lastSha,
+      },
+    };
+    const historySuffix =
+      summary.historyAdded > 0 ? `, +${summary.historyAdded} history` : "";
+    set({
+      remoteSync: nextRemote,
+      githubModifiedExternally: false,
+      syncNotice: `Pulled "${gh.path}" from GitHub (+${summary.albumsAdded} albums, ${summary.albumsUpdated} updated${historySuffix}).`,
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+    return summary;
+  },
+
+  pushToGitHub: async (options) => {
+    const state = get();
+    const gh = state.remoteSync.github;
+    if (!gh?.enabled) return false;
+
+    const format = inferFormatFromFileName(gh.path);
+    const doc = buildLibraryDocument({
+      albums: state.albums,
+      playlists: state.playlists,
+      savedQueries: state.savedQueries,
+      playbackHistory: state.history,
+      skippedTrackUrls: state.settings.skippedTrackUrls,
+      includeHistory: state.settings.includeHistoryInSyncFile,
+    });
+    const content = serializeLibrary(doc, format);
+
+    let shaToUse = gh.lastSha ?? null;
+    if (options?.force) {
+      const latest = await fetchGitHubLibrary(gh);
+      shaToUse = latest.sha;
+    }
+
+    const writeRes = await pushGitHubLibrary(gh, content, {
+      expectedSha: shaToUse,
+    });
+
+    if (writeRes.conflict) {
+      if (autoGitHubSyncTimer) {
+        clearTimeout(autoGitHubSyncTimer);
+        autoGitHubSyncTimer = null;
+      }
+      set({
+        githubModifiedExternally: true,
+        syncNotice: `Paused GitHub push: "${gh.path}" was updated on another device. Pull from GitHub first to avoid overwriting newer changes.`,
+      });
+      return false;
+    }
+
+    const nextRemote: RemoteSyncConfig = {
+      ...get().remoteSync,
+      github: {
+        ...gh,
+        lastSyncedAt: new Date().toISOString(),
+        lastSha: writeRes.sha,
+      },
+    };
+    set({
+      remoteSync: nextRemote,
+      githubModifiedExternally: false,
+    });
+    await saveRemoteSyncConfigToDb(nextRemote);
+    return true;
+  },
+
+  checkDiskForExternalChanges: async () => {
+    const state = get();
+    let anyModified = false;
+
+    if (state.linkedFileHandle && !state.diskNeedsReconnect) {
+      try {
+        const check = await checkDiskFileModified(
+          state.linkedFileHandle,
+          state.syncMeta.lastFileModifiedMs,
+        );
+        if (check.modified !== state.diskModifiedExternally) {
+          set({ diskModifiedExternally: check.modified });
+        }
+        if (check.modified) anyModified = true;
+      } catch {
+        // ignore transient permission errors
+      }
+    }
+
+    const helper = state.remoteSync?.localHelper;
+    if (helper?.enabled && helper.lastEtag) {
+      try {
+        const check = await checkLocalHelperModified(helper, helper.lastEtag);
+        if (check.modified !== state.localHelperModifiedExternally) {
+          set({ localHelperModifiedExternally: check.modified });
+        }
+        if (check.modified) anyModified = true;
+      } catch {
+        // helper may not be running right now
+      }
+    }
+
+    const gh = state.remoteSync?.github;
+    const now = Date.now();
+    if (
+      gh?.enabled &&
+      gh.lastSha &&
+      state.isOnline &&
+      now - lastGitHubCheckMs >= 30_000
+    ) {
+      lastGitHubCheckMs = now;
+      try {
+        const check = await checkGitHubModified(gh, gh.lastSha);
+        if (check.modified !== state.githubModifiedExternally) {
+          set({ githubModifiedExternally: check.modified });
+        }
+        if (check.modified) anyModified = true;
+      } catch {
+        // ignore transient network errors
+      }
+    }
+
+    return anyModified;
   },
 }));

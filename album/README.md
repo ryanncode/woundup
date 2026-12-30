@@ -6,7 +6,7 @@ Local-first Progressive Web App for curating YouTube album playlists, explicit a
 
 - `src/types/schema.ts`: Canonical `AlbumRecord`, `GenrePlaylist`, `SavedTagQuery`, `PlaybackEvent`, and `LibraryDocument` types + validation.
 - `src/db/indexedDb.ts`: Client-side IndexedDB persistence (`woundup-album-db`).
-- `src/sync/`: JSON/YAML serialization preserving unknown keys, File System Access API disk linking, and "Copy AI Context" prompt export.
+- `src/sync/`: JSON/YAML serialization preserving unknown keys, File System Access API disk linking, Local Helper (`127.0.0.1`) & Private GitHub Repo sync (`remoteSync.ts`), Help modal YAML/JSON templates (`playlistGuide.ts`), and "Copy AI Context" prompt export.
 - `src/youtube/`: YouTube/YT Music URL parser (`OLAK5uy_`, `PL`, `v=`, `youtu.be`), keyless oEmbed metadata helper, and YouTube IFrame Player API loader.
 - `src/rotation/`: Tag filter engine (`AND`/`OR`/`NOT`), playback stats / Rediscover calculation, and playlist queue scheduler (`sequential`, `shuffle`, `dusty-first`, `least-played`).
 - `src/store/useAlbumStore.ts`: Zustand store orchestrating local state, rotation, playback history, and disk sync.
