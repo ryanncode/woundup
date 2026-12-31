@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlbumShell } from "./components/AlbumShell";
 import { useAlbumStore } from "./store/useAlbumStore";
+import { subscribeToTabChanges } from "./sync/tabSync";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -11,6 +12,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function AlbumApp() {
   const hydrate = useAlbumStore((s) => s.hydrate);
+  const syncFromOtherTab = useAlbumStore((s) => s.syncFromOtherTab);
   const setOnlineStatus = useAlbumStore((s) => s.setOnlineStatus);
   const checkDiskForExternalChanges = useAlbumStore(
     (s) => s.checkDiskForExternalChanges,
@@ -28,6 +30,12 @@ export function AlbumApp() {
   useEffect(() => {
     void hydrate();
   }, [hydrate]);
+
+  useEffect(() => {
+    return subscribeToTabChanges((msg) => {
+      void syncFromOtherTab(msg.scope);
+    });
+  }, [syncFromOtherTab]);
 
   useEffect(() => {
     const handleOnline = () => setOnlineStatus(true);

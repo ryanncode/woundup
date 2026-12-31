@@ -1,4 +1,9 @@
 import YAML from "yaml";
+import {
+  normalizeArtistTitleKey,
+  remapHistoryAlbumId,
+  remapPlaylistAlbumId,
+} from "../lib/libraryMutations";
 import { normalizeSkippedTrackUrls } from "../rotation/skipTracks";
 import {
   AlbumRecord,
@@ -8,6 +13,7 @@ import {
   PlaybackEvent,
   PlaylistArcRole,
   SavedTagQuery,
+  normalizeExternalLinks,
   normalizeStringList,
   normalizeTags,
   validateAndNormalizeLibrary,
@@ -50,6 +56,171 @@ function unionOptionalStrings(
   b: readonly string[] | undefined,
 ): string[] | undefined {
   return normalizeStringList([...(a ?? []), ...(b ?? [])]);
+}
+
+export type AlbumMergeStrategy = "merge" | "prefer-incoming";
+
+/**
+ * Canonical AlbumRecord merger used across full-library merge, single-playlist
+ * YAML/JSON replace, and URL-linking ID upgrades so no metadata field drifts.
+ */
+export function mergeAlbumRecord(
+  existing: AlbumRecord,
+  incoming: AlbumRecord,
+  strategy: AlbumMergeStrategy = "merge",
+): AlbumRecord {
+  const sameSourceTarget =
+    existing.youtubePlaylistId === incoming.youtubePlaylistId &&
+    existing.youtubeVideoId === incoming.youtubeVideoId &&
+    existing.soundcloudUrl === incoming.soundcloudUrl;
+
+  const nextLinkStatus = sameSourceTarget
+    ? incoming.linkStatus === "unverified" &&
+      existing.linkStatus !== "unlinked"
+      ? existing.linkStatus
+      : incoming.linkStatus
+    : incoming.linkStatus;
+
+  const nextLinkErrorCode = sameSourceTarget
+    ? incoming.linkErrorCode ?? existing.linkErrorCode
+    : incoming.linkErrorCode;
+
+  const nextArtist =
+    incoming.artist && incoming.artist !== "Unknown Artist"
+      ? incoming.artist
+      : existing.artist;
+
+  const nextTitle = incoming.title || existing.title;
+
+  const nextExternalLinks =
+    strategy === "prefer-incoming"
+      ? incoming.externalLinks !== undefined
+        ? incoming.externalLinks
+        : existing.externalLinks
+      : existing.externalLinks || incoming.externalLinks
+        ? normalizeExternalLinks({
+            ...(existing.externalLinks ?? {}),
+            ...(incoming.externalLinks ?? {}),
+          })
+        : undefined;
+
+  const nextExtra =
+    existing.extra || incoming.extra
+      ? { ...(existing.extra ?? {}), ...(incoming.extra ?? {}) }
+      : undefined;
+
+  const prefer = <T,>(incVal: T | undefined, extVal: T | undefined): T | undefined =>
+    incVal !== undefined ? incVal : extVal;
+
+  if (strategy === "prefer-incoming") {
+    return {
+      ...existing,
+      ...incoming,
+      title: nextTitle,
+      artist: nextArtist,
+      year: prefer(incoming.year, existing.year),
+      kind: prefer(incoming.kind, existing.kind),
+      youtubePlaylistId: sameSourceTarget
+        ? prefer(incoming.youtubePlaylistId, existing.youtubePlaylistId)
+        : incoming.youtubePlaylistId,
+      youtubeVideoId: sameSourceTarget
+        ? prefer(incoming.youtubeVideoId, existing.youtubeVideoId)
+        : incoming.youtubeVideoId,
+      soundcloudUrl: sameSourceTarget
+        ? prefer(incoming.soundcloudUrl, existing.soundcloudUrl)
+        : incoming.soundcloudUrl,
+      externalLinks: nextExternalLinks,
+      sourceUrl: prefer(incoming.sourceUrl, existing.sourceUrl),
+      coverUrl: prefer(incoming.coverUrl, existing.coverUrl),
+      notes: prefer(incoming.notes, existing.notes),
+      energy: prefer(incoming.energy, existing.energy),
+      valence: prefer(incoming.valence, existing.valence),
+      pace: prefer(incoming.pace, existing.pace),
+      vocalStyle: prefer(incoming.vocalStyle, existing.vocalStyle),
+      label: prefer(incoming.label, existing.label),
+      origin: prefer(incoming.origin, existing.origin),
+      producers: prefer(incoming.producers, existing.producers),
+      influences: prefer(incoming.influences, existing.influences),
+      moods: prefer(incoming.moods, existing.moods),
+      textures: prefer(incoming.textures, existing.textures),
+      themes: prefer(incoming.themes, existing.themes),
+      trackCount: prefer(incoming.trackCount, existing.trackCount),
+      durationSeconds: prefer(incoming.durationSeconds, existing.durationSeconds),
+      tags: incoming.tags,
+      linkStatus: nextLinkStatus,
+      linkErrorCode: nextLinkErrorCode,
+      addedAt: existing.addedAt,
+      extra: nextExtra,
+    };
+  }
+
+  return {
+    ...existing,
+    ...incoming,
+    title: nextTitle,
+    artist: nextArtist,
+    year: prefer(incoming.year, existing.year),
+    kind: prefer(incoming.kind, existing.kind),
+    youtubePlaylistId: sameSourceTarget
+      ? prefer(incoming.youtubePlaylistId, existing.youtubePlaylistId)
+      : incoming.youtubePlaylistId,
+    youtubeVideoId: sameSourceTarget
+      ? prefer(incoming.youtubeVideoId, existing.youtubeVideoId)
+      : incoming.youtubeVideoId,
+    soundcloudUrl: sameSourceTarget
+      ? prefer(incoming.soundcloudUrl, existing.soundcloudUrl)
+      : incoming.soundcloudUrl,
+    externalLinks: nextExternalLinks,
+    sourceUrl: prefer(incoming.sourceUrl, existing.sourceUrl),
+    coverUrl: prefer(incoming.coverUrl, existing.coverUrl),
+    notes: prefer(incoming.notes, existing.notes),
+    energy: prefer(incoming.energy, existing.energy),
+    valence: prefer(incoming.valence, existing.valence),
+    pace: prefer(incoming.pace, existing.pace),
+    vocalStyle: prefer(incoming.vocalStyle, existing.vocalStyle),
+    label: prefer(incoming.label, existing.label),
+    origin: prefer(incoming.origin, existing.origin),
+    producers: unionOptionalStrings(existing.producers, incoming.producers),
+    influences: unionOptionalStrings(existing.influences, incoming.influences),
+    moods: unionOptionalTags(existing.moods, incoming.moods),
+    textures: unionOptionalTags(existing.textures, incoming.textures),
+    themes: unionOptionalTags(existing.themes, incoming.themes),
+    trackCount: prefer(incoming.trackCount, existing.trackCount),
+    durationSeconds: prefer(incoming.durationSeconds, existing.durationSeconds),
+    tags: normalizeTags([...existing.tags, ...incoming.tags]),
+    linkStatus: nextLinkStatus,
+    linkErrorCode: nextLinkErrorCode,
+    addedAt: existing.addedAt,
+    extra: nextExtra,
+  };
+}
+
+/**
+ * Builds an index of existing `pending:` albums keyed by normalized
+ * `(artist, title)` excluding any `pending:` IDs explicitly retained in
+ * `incomingAlbums` and skipping ambiguous collisions.
+ */
+function buildPendingUpgradeIndex(
+  existingAlbums: readonly AlbumRecord[],
+  incomingAlbums: readonly AlbumRecord[],
+): Map<string, string> {
+  const incomingIdSet = new Set(incomingAlbums.map((a) => a.id));
+  const index = new Map<string, string>();
+  const ambiguous = new Set<string>();
+
+  for (const alb of existingAlbums) {
+    if (!alb.id.startsWith("pending:") || incomingIdSet.has(alb.id)) continue;
+    const key = normalizeArtistTitleKey(alb.artist, alb.title);
+    if (!key) continue;
+    if (ambiguous.has(key)) continue;
+    if (index.has(key)) {
+      index.delete(key);
+      ambiguous.add(key);
+      continue;
+    }
+    index.set(key, alb.id);
+  }
+  return index;
 }
 
 function cleanUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -242,7 +413,9 @@ export function applySinglePlaylistDocument(
   albums: AlbumRecord[];
   playlists: GenrePlaylist[];
   updatedPlaylist: GenrePlaylist;
+  touchedPlaylists: GenrePlaylist[];
   touchedAlbums: AlbumRecord[];
+  remappedAlbumIds: Record<string, string>;
   summary: MergeSummary;
 } {
   const existingTarget = current.playlists.find((p) => p.id === targetPlaylistId);
@@ -266,7 +439,7 @@ export function applySinglePlaylistDocument(
     const merged = mergeLibraries(
       {
         albums: current.albums,
-        playlists: [existingTarget],
+        playlists: current.playlists,
         savedQueries: [],
         history: [],
       },
@@ -277,110 +450,83 @@ export function applySinglePlaylistDocument(
       merged.playlists.find((p) => p.id === targetPlaylistId) ?? existingTarget;
     const incomingAlbumIds = new Set(incoming.albums.map((a) => a.id));
     const touchedAlbums = merged.albums.filter((a) => incomingAlbumIds.has(a.id));
+    const touchedPlaylists: GenrePlaylist[] = [updatedPlaylist];
+    for (const pl of merged.playlists) {
+      if (pl.id === targetPlaylistId) continue;
+      const before = current.playlists.find((p) => p.id === pl.id);
+      if (before && before !== pl) touchedPlaylists.push(pl);
+    }
     return {
       albums: merged.albums,
-      playlists: current.playlists.map((p) =>
-        p.id === targetPlaylistId ? updatedPlaylist : p,
-      ),
+      playlists: merged.playlists,
       updatedPlaylist,
+      touchedPlaylists,
       touchedAlbums,
+      remappedAlbumIds: merged.remappedAlbumIds,
       summary: merged.summary,
     };
   }
 
   // replace-playlist: incoming playlist order, section assignments, removals, and metadata win
   const albumMap = new Map(current.albums.map((a) => [a.id, a]));
+  const pendingIndex = buildPendingUpgradeIndex(
+    current.albums,
+    incoming.albums,
+  );
+  const remappedAlbumIds: Record<string, string> = {};
   const touchedAlbums: AlbumRecord[] = [];
   let albumsAdded = 0;
   let albumsUpdated = 0;
 
   for (const incAlbum of incoming.albums) {
     const existing = albumMap.get(incAlbum.id);
-    if (!existing) {
-      albumMap.set(incAlbum.id, incAlbum);
-      touchedAlbums.push(incAlbum);
-      albumsAdded += 1;
-    } else {
-      const sameSourceTarget =
-        existing.youtubePlaylistId === incAlbum.youtubePlaylistId &&
-        existing.youtubeVideoId === incAlbum.youtubeVideoId &&
-        existing.soundcloudUrl === incAlbum.soundcloudUrl;
-      const mergedAlbum: AlbumRecord = {
-        ...existing,
-        ...incAlbum,
-        soundcloudUrl:
-          incAlbum.soundcloudUrl !== undefined
-            ? incAlbum.soundcloudUrl
-            : existing.soundcloudUrl,
-        externalLinks:
-          incAlbum.externalLinks !== undefined
-            ? incAlbum.externalLinks
-            : existing.externalLinks,
-        notes: incAlbum.notes !== undefined ? incAlbum.notes : existing.notes,
-        year: incAlbum.year !== undefined ? incAlbum.year : existing.year,
-        kind: incAlbum.kind !== undefined ? incAlbum.kind : existing.kind,
-        energy:
-          incAlbum.energy !== undefined ? incAlbum.energy : existing.energy,
-        valence:
-          incAlbum.valence !== undefined ? incAlbum.valence : existing.valence,
-        pace: incAlbum.pace !== undefined ? incAlbum.pace : existing.pace,
-        vocalStyle:
-          incAlbum.vocalStyle !== undefined
-            ? incAlbum.vocalStyle
-            : existing.vocalStyle,
-        label: incAlbum.label !== undefined ? incAlbum.label : existing.label,
-        origin:
-          incAlbum.origin !== undefined ? incAlbum.origin : existing.origin,
-        producers:
-          incAlbum.producers !== undefined
-            ? incAlbum.producers
-            : existing.producers,
-        influences:
-          incAlbum.influences !== undefined
-            ? incAlbum.influences
-            : existing.influences,
-        moods: incAlbum.moods !== undefined ? incAlbum.moods : existing.moods,
-        textures:
-          incAlbum.textures !== undefined
-            ? incAlbum.textures
-            : existing.textures,
-        themes:
-          incAlbum.themes !== undefined ? incAlbum.themes : existing.themes,
-        coverUrl:
-          incAlbum.coverUrl !== undefined
-            ? incAlbum.coverUrl
-            : existing.coverUrl,
-        sourceUrl:
-          incAlbum.sourceUrl !== undefined
-            ? incAlbum.sourceUrl
-            : existing.sourceUrl,
-        tags: incAlbum.tags,
-        linkStatus: sameSourceTarget
-          ? incAlbum.linkStatus === "unverified" &&
-            existing.linkStatus !== "unlinked"
-            ? existing.linkStatus
-            : incAlbum.linkStatus
-          : incAlbum.linkStatus,
-        linkErrorCode: sameSourceTarget ? existing.linkErrorCode : undefined,
-        addedAt: existing.addedAt,
-        extra:
-          existing.extra || incAlbum.extra
-            ? { ...(existing.extra ?? {}), ...(incAlbum.extra ?? {}) }
-            : undefined,
-      };
+    if (existing) {
+      const mergedAlbum = mergeAlbumRecord(existing, incAlbum, "prefer-incoming");
       albumMap.set(incAlbum.id, mergedAlbum);
       touchedAlbums.push(mergedAlbum);
       albumsUpdated += 1;
+      continue;
     }
+
+    // Conservative pending: -> yt:/sc: upgrade match by normalized (artist, title)
+    const upgradeKey = !incAlbum.id.startsWith("pending:")
+      ? normalizeArtistTitleKey(incAlbum.artist, incAlbum.title)
+      : null;
+    const matchedPendingId = upgradeKey ? pendingIndex.get(upgradeKey) : undefined;
+    const pendingExisting = matchedPendingId
+      ? albumMap.get(matchedPendingId)
+      : undefined;
+
+    if (matchedPendingId && pendingExisting) {
+      pendingIndex.delete(upgradeKey!);
+      albumMap.delete(matchedPendingId);
+      const upgraded = mergeAlbumRecord(
+        pendingExisting,
+        incAlbum,
+        "prefer-incoming",
+      );
+      albumMap.set(incAlbum.id, upgraded);
+      touchedAlbums.push(upgraded);
+      remappedAlbumIds[matchedPendingId] = incAlbum.id;
+      albumsUpdated += 1;
+      continue;
+    }
+
+    albumMap.set(incAlbum.id, incAlbum);
+    touchedAlbums.push(incAlbum);
+    albumsAdded += 1;
   }
 
   const nextAlbumIds = Array.from(
     new Set(incomingPl.albumIds.filter((id) => albumMap.has(id))),
   );
+  const remappedExistingCursor =
+    existingTarget.cursorAlbumId && remappedAlbumIds[existingTarget.cursorAlbumId]
+      ? remappedAlbumIds[existingTarget.cursorAlbumId]
+      : existingTarget.cursorAlbumId;
   const nextCursor =
-    existingTarget.cursorAlbumId &&
-    nextAlbumIds.includes(existingTarget.cursorAlbumId)
-      ? existingTarget.cursorAlbumId
+    remappedExistingCursor && nextAlbumIds.includes(remappedExistingCursor)
+      ? remappedExistingCursor
       : incomingPl.cursorAlbumId &&
           nextAlbumIds.includes(incomingPl.cursorAlbumId)
         ? incomingPl.cursorAlbumId
@@ -395,13 +541,31 @@ export function applySinglePlaylistDocument(
     updatedAt: now,
   };
 
+  const remapEntries = Object.entries(remappedAlbumIds);
+  const touchedPlaylists: GenrePlaylist[] = [updatedPlaylist];
+  const nextPlaylists = current.playlists.map((p) => {
+    if (p.id === targetPlaylistId) return updatedPlaylist;
+    if (remapEntries.length === 0) return p;
+    let cur = p;
+    let changed = false;
+    for (const [oldId, newId] of remapEntries) {
+      const res = remapPlaylistAlbumId(cur, oldId, newId, now);
+      if (res.changed) {
+        cur = res.playlist;
+        changed = true;
+      }
+    }
+    if (changed) touchedPlaylists.push(cur);
+    return cur;
+  });
+
   return {
     albums: Array.from(albumMap.values()),
-    playlists: current.playlists.map((p) =>
-      p.id === targetPlaylistId ? updatedPlaylist : p,
-    ),
+    playlists: nextPlaylists,
     updatedPlaylist,
+    touchedPlaylists,
     touchedAlbums,
+    remappedAlbumIds,
     summary: {
       albumsAdded,
       albumsUpdated,
@@ -429,6 +593,7 @@ export function mergeLibraries(
   playlists: GenrePlaylist[];
   savedQueries: SavedTagQuery[];
   history: PlaybackEvent[];
+  remappedAlbumIds: Record<string, string>;
   summary: MergeSummary;
 } {
   if (mode === "replace") {
@@ -441,6 +606,7 @@ export function mergeLibraries(
       playlists: incoming.playlists,
       savedQueries: incoming.savedQueries ?? [],
       history: nextHistory,
+      remappedAlbumIds: {},
       summary: {
         albumsAdded: incoming.albums.length,
         albumsUpdated: 0,
@@ -456,63 +622,68 @@ export function mergeLibraries(
     };
   }
 
+  const now = new Date().toISOString();
   const albumMap = new Map<string, AlbumRecord>();
   for (const album of current.albums) {
     albumMap.set(album.id, album);
   }
+
+  const pendingIndex = buildPendingUpgradeIndex(
+    current.albums,
+    incoming.albums,
+  );
+  const remappedAlbumIds: Record<string, string> = {};
 
   let albumsAdded = 0;
   let albumsUpdated = 0;
 
   for (const incAlbum of incoming.albums) {
     const existing = albumMap.get(incAlbum.id);
-    if (!existing) {
-      albumMap.set(incAlbum.id, incAlbum);
-      albumsAdded += 1;
-    } else {
-      albumMap.set(incAlbum.id, {
-        ...existing,
-        ...incAlbum,
-        notes: incAlbum.notes ?? existing.notes,
-        year: incAlbum.year ?? existing.year,
-        kind: incAlbum.kind ?? existing.kind,
-        energy: incAlbum.energy ?? existing.energy,
-        valence: incAlbum.valence ?? existing.valence,
-        pace: incAlbum.pace ?? existing.pace,
-        vocalStyle: incAlbum.vocalStyle ?? existing.vocalStyle,
-        label: incAlbum.label ?? existing.label,
-        origin: incAlbum.origin ?? existing.origin,
-        producers: unionOptionalStrings(existing.producers, incAlbum.producers),
-        influences: unionOptionalStrings(
-          existing.influences,
-          incAlbum.influences,
-        ),
-        moods: unionOptionalTags(existing.moods, incAlbum.moods),
-        textures: unionOptionalTags(existing.textures, incAlbum.textures),
-        themes: unionOptionalTags(existing.themes, incAlbum.themes),
-        coverUrl: incAlbum.coverUrl ?? existing.coverUrl,
-        soundcloudUrl: incAlbum.soundcloudUrl ?? existing.soundcloudUrl,
-        externalLinks:
-          existing.externalLinks || incAlbum.externalLinks
-            ? {
-                ...(existing.externalLinks ?? {}),
-                ...(incAlbum.externalLinks ?? {}),
-              }
-            : undefined,
-        tags: normalizeTags([...existing.tags, ...incAlbum.tags]),
-        addedAt: existing.addedAt,
-        extra:
-          existing.extra || incAlbum.extra
-            ? { ...(existing.extra ?? {}), ...(incAlbum.extra ?? {}) }
-            : undefined,
-      });
+    if (existing) {
+      albumMap.set(incAlbum.id, mergeAlbumRecord(existing, incAlbum, "merge"));
       albumsUpdated += 1;
+      continue;
     }
+
+    const upgradeKey = !incAlbum.id.startsWith("pending:")
+      ? normalizeArtistTitleKey(incAlbum.artist, incAlbum.title)
+      : null;
+    const matchedPendingId = upgradeKey ? pendingIndex.get(upgradeKey) : undefined;
+    const pendingExisting = matchedPendingId
+      ? albumMap.get(matchedPendingId)
+      : undefined;
+
+    if (matchedPendingId && pendingExisting) {
+      pendingIndex.delete(upgradeKey!);
+      albumMap.delete(matchedPendingId);
+      albumMap.set(
+        incAlbum.id,
+        mergeAlbumRecord(pendingExisting, incAlbum, "merge"),
+      );
+      remappedAlbumIds[matchedPendingId] = incAlbum.id;
+      albumsUpdated += 1;
+      continue;
+    }
+
+    albumMap.set(incAlbum.id, incAlbum);
+    albumsAdded += 1;
   }
+
+  const remapEntries = Object.entries(remappedAlbumIds);
+  const remappedCurrentPlaylists =
+    remapEntries.length > 0
+      ? current.playlists.map((pl) => {
+          let cur = pl;
+          for (const [oldId, newId] of remapEntries) {
+            cur = remapPlaylistAlbumId(cur, oldId, newId, now).playlist;
+          }
+          return cur;
+        })
+      : current.playlists;
 
   const playlistById = new Map<string, GenrePlaylist>();
   const playlistIdByName = new Map<string, string>();
-  for (const pl of current.playlists) {
+  for (const pl of remappedCurrentPlaylists) {
     playlistById.set(pl.id, pl);
     playlistIdByName.set(pl.name.trim().toLowerCase(), pl.id);
   }
@@ -628,11 +799,25 @@ export function mergeLibraries(
     queryMap.set(incQ.id, incQ);
   }
 
+  let remappedCurrentHistory = current.history;
+  for (const [oldId, newId] of remapEntries) {
+    remappedCurrentHistory = remapHistoryAlbumId(
+      remappedCurrentHistory,
+      oldId,
+      newId,
+    ).history;
+  }
+
   const historyMap = new Map<string, PlaybackEvent>();
-  for (const ev of current.history) historyMap.set(ev.id, ev);
+  for (const ev of remappedCurrentHistory) historyMap.set(ev.id, ev);
   let historyAdded = 0;
   if (options?.includeIncomingHistory && incoming.playbackHistory) {
-    for (const ev of incoming.playbackHistory) {
+    for (const rawEv of incoming.playbackHistory) {
+      const mappedAlbumId = remappedAlbumIds[rawEv.albumId] ?? rawEv.albumId;
+      const ev =
+        mappedAlbumId !== rawEv.albumId
+          ? { ...rawEv, albumId: mappedAlbumId }
+          : rawEv;
       const existing = historyMap.get(ev.id);
       if (!existing) {
         historyAdded += 1;
@@ -658,6 +843,7 @@ export function mergeLibraries(
     history: Array.from(historyMap.values()).sort(
       (a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt),
     ),
+    remappedAlbumIds,
     summary: {
       albumsAdded,
       albumsUpdated,
