@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Disc3 } from "lucide-react";
 import {
   sanitizeCoverUrl,
@@ -145,16 +145,21 @@ export const EXTERNAL_PLATFORM_META: Record<
 };
 
 export function useEscapeKey(active: boolean, onEscape: () => void) {
+  const onEscapeRef = useRef(onEscape);
+  useEffect(() => {
+    onEscapeRef.current = onEscape;
+  });
+
   useEffect(() => {
     if (!active) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onEscape();
+        onEscapeRef.current();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [active, onEscape]);
+  }, [active]);
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -191,6 +196,11 @@ export function useDialogFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   onClose: () => void,
 ) {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
   useEffect(() => {
     if (!active) return;
     const container = containerRef.current;
@@ -215,7 +225,7 @@ export function useDialogFocusTrap(
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== "Tab") return;
@@ -252,7 +262,7 @@ export function useDialogFocusTrap(
         previouslyFocused.focus({ preventScroll: true });
       }
     };
-  }, [active, containerRef, onClose]);
+  }, [active, containerRef]);
 }
 
 /** Strips markdown headings/formatting and extracts clean lead prose for 1-line previews. */

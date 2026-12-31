@@ -24,6 +24,7 @@ import {
 } from "../rotation/filter";
 import { useAlbumStore } from "../store/useAlbumStore";
 import { isAlbumPlayable, type AlbumRecord, type GenrePlaylist } from "../types/schema";
+import { AppGuideModal } from "./AppGuideModal";
 import { DataSyncModal, type SyncModalTab } from "./DataSyncModal";
 import { HistoryView } from "./HistoryView";
 import { MarkdownImportModal } from "./MarkdownImportModal";
@@ -63,6 +64,7 @@ export function AlbumShell({
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncInitialTab, setSyncInitialTab] =
     useState<SyncModalTab>("settings");
+  const [appGuideOpen, setAppGuideOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -295,9 +297,9 @@ export function AlbumShell({
 
           <button
             type="button"
-            onClick={() => setHelpModalOpen(true)}
-            aria-label="Open Playlist Building Guide"
-            title="Playlist Building Guide & Import Schema"
+            onClick={() => setAppGuideOpen(true)}
+            aria-label="Open App Guide"
+            title="How to use Wound Up Album Rotation"
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 hover:text-teal-300 font-medium transition-colors"
           >
             <HelpCircle size={14} />
@@ -723,6 +725,11 @@ export function AlbumShell({
       )}
 
       {/* Modals */}
+      <AppGuideModal
+        open={appGuideOpen}
+        onClose={() => setAppGuideOpen(false)}
+        onOpenPlaylistHelp={() => setHelpModalOpen(true)}
+      />
       <PlaylistHelpModal
         open={helpModalOpen}
         onClose={() => setHelpModalOpen(false)}
