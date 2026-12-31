@@ -3,9 +3,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   CheckCheck,
   Disc3,
   ExternalLink,
+  GripVertical,
   ListOrdered,
   Maximize2,
   Minimize2,
@@ -16,6 +19,7 @@ import {
   SkipForward,
   StepBack,
   StepForward,
+  X,
 } from "lucide-react";
 import {
   EXTERNAL_PLATFORM_KEYS,
@@ -40,6 +44,7 @@ import {
   type YTPlayerInstance,
   type YTPlayerOptions,
 } from "../youtube/iframeApi";
+import { stepLiveReorder, type RowBox } from "../rotation/dragReorder";
 import { formatSessionDurationLabel } from "../rotation/scheduler";
 import {
   buildSkippedTrackMatcher,
@@ -85,6 +90,9 @@ interface PlayerDockProps {
     markCompleted?: boolean,
   ) => Promise<void>;
   onSelectQueueAlbum: (albumId: string) => void;
+  onReorderQueue?: (orderedAlbumIds: string[]) => void;
+  onMoveQueueAlbum?: (albumId: string, direction: "up" | "down") => void;
+  onRemoveFromQueue?: (albumId: string) => void;
   onQuickStartContext?: () => void;
   onCurrentTrackChange?: (
     track: { url: string; label?: string } | null,
@@ -303,6 +311,9 @@ export function PlayerDock({
   onAlbumVerified,
   onStepRotation,
   onSelectQueueAlbum,
+  onReorderQueue,
+  onMoveQueueAlbum,
+  onRemoveFromQueue,
   onQuickStartContext,
   onCurrentTrackChange,
 }: PlayerDockProps) {
@@ -325,6 +336,92 @@ export function PlayerDock({
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [expandedVideo, setExpandedVideo] = useState(false);
+  const [queueDrag, setQueueDrag] = useState<{
+    draggedId: string;
+    liveIds: string[];
+  } | null>(null);
+  const queueRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const queueDragIdsRef = useRef<{
+    startIds: string[];
+    latestIds: string[];
+  } | null>(null);
+  const onReorderQueueRef = useRef(onReorderQueue);
+  useEffect(() => {
+    onReorderQueueRef.current = onReorderQueue;
+  }, [onReorderQueue]);
+
+  const activeDraggedQueueId = queueDrag?.draggedId ?? null;
+
+  useEffect(() => {
+    if (!activeDraggedQueueId) return;
+
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+
+    const measureRects = (ids: string[]) => {
+      const rects = new Map<string, RowBox>();
+      for (const id of ids) {
+        const el = queueRowRefs.current.get(id);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        rects.set(id, { top: r.top, bottom: r.bottom, height: r.height });
+      }
+      return rects;
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const refState = queueDragIdsRef.current;
+      if (!refState) return;
+      const nextIds = stepLiveReorder(
+        refState.latestIds,
+        activeDraggedQueueId,
+        moveEvent.clientY,
+        measureRects(refState.latestIds),
+      );
+      const changed = nextIds.some((id, idx) => id !== refState.latestIds[idx]);
+      if (changed) {
+        refState.latestIds = nextIds;
+        setQueueDrag({ draggedId: activeDraggedQueueId, liveIds: nextIds });
+      }
+    };
+
+    const finishDrag = () => {
+      const refState = queueDragIdsRef.current;
+      queueDragIdsRef.current = null;
+      setQueueDrag(null);
+      if (
+        refState &&
+        refState.latestIds.some((id, idx) => id !== refState.startIds[idx])
+      ) {
+        onReorderQueueRef.current?.(refState.latestIds);
+      }
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+    return () => {
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+    };
+  }, [activeDraggedQueueId]);
+
+  const displayQueue = queueDrag ? queueDrag.liveIds : rotationQueue;
+
+  function startQueuePointerDrag(
+    albumId: string,
+    e: React.PointerEvent<HTMLButtonElement>,
+  ) {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (rotationQueue.length <= 1 || !onReorderQueue) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startIds = [...rotationQueue];
+    queueDragIdsRef.current = { startIds, latestIds: startIds };
+    setQueueDrag({ draggedId: albumId, liveIds: startIds });
+  }
   const [retryCount, setRetryCount] = useState(0);
   const [useNoCookie, setUseNoCookie] = useState(false);
   const [stalledState, setStalledState] = useState<{
@@ -1527,10 +1624,11 @@ export function PlayerDock({
 
       {/* Expandable Rotation Queue (opens directly below player, above playlist) */}
       {queueOpen && (
-        <div className="border-t border-slate-800 bg-slate-950/95 max-h-56 overflow-y-auto px-4 sm:px-6 py-3">
+        <div className="border-t border-slate-800 bg-slate-950/95 max-h-72 overflow-y-auto px-4 sm:px-6 py-3">
           <div className="flex items-center justify-between mb-2 gap-2">
             <span className="text-[11px] font-bold uppercase tracking-widest text-teal-400">
-              Rotation Queue ({rotationQueue.length} albums)
+              Rotation Queue ({displayQueue.length}{" "}
+              {displayQueue.length === 1 ? "album" : "albums"})
               {activePlaylist ? ` · ${activePlaylist.name}` : ""}
               {sessionBlock?.phase === "active"
                 ? ` · ${formatSessionDurationLabel(sessionBlock.targetMinutes)} session (~${formatDuration(sessionBlock.estimatedSeconds)})`
@@ -1546,17 +1644,22 @@ export function PlayerDock({
               Close
             </button>
           </div>
-          {rotationQueue.length > 1 && (
+          {displayQueue.length > 1 && (
             <div className="mb-3 flex items-end gap-1 h-7 px-2 py-1 rounded bg-slate-900/90 border border-slate-800">
               <span className="text-[9px] uppercase tracking-wider text-slate-400 mr-1.5 self-center shrink-0">
                 Energy Arc
               </span>
               <div className="flex-1 flex items-end gap-0.5 h-full min-w-0">
-                {rotationQueue.slice(0, 60).map((id, idx) => {
+                {displayQueue.slice(0, 60).map((id, idx) => {
                   const alb = albumMap.get(id);
                   if (!alb) return null;
-                  const level = alb.energy ?? (alb.pace === "slow" ? 2 : alb.pace === "driving" ? 4 : 3);
-                  const heightPct = Math.max(20, Math.min(100, Math.round((level / 5) * 100)));
+                  const level =
+                    alb.energy ??
+                    (alb.pace === "slow" ? 2 : alb.pace === "driving" ? 4 : 3);
+                  const heightPct = Math.max(
+                    20,
+                    Math.min(100, Math.round((level / 5) * 100)),
+                  );
                   const isActive = id === currentAlbum.id;
                   return (
                     <button
@@ -1577,32 +1680,107 @@ export function PlayerDock({
               </div>
             </div>
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-            {rotationQueue.map((id, idx) => {
-              const alb = albumMap.get(id);
-              if (!alb) return null;
-              const isActive = id === currentAlbum.id;
-              return (
-                <button
-                  key={`${id}-${idx}`}
-                  type="button"
-                  onClick={() => onSelectQueueAlbum(id)}
-                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded border text-left text-xs ${
-                    isActive
-                      ? "bg-teal-950/70 border-teal-500 text-teal-200"
-                      : "bg-slate-900 border-slate-800 hover:border-slate-600 text-slate-300"
-                  }`}
-                >
-                  <span className="text-[10px] text-slate-500 w-5">
-                    {idx + 1}.
-                  </span>
-                  <span className="truncate flex-1">
-                    {alb.artist} — {alb.title}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+
+          {displayQueue.length === 0 ? (
+            <div className="px-3 py-4 rounded border border-slate-800 bg-slate-900/60 text-xs text-slate-400 text-center">
+              Queue is empty. Click <strong className="text-slate-200">Start Rotation</strong> on a playlist or <strong className="text-slate-200">Queue Next</strong> on any album.
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {displayQueue.map((id, idx) => {
+                const alb = albumMap.get(id);
+                if (!alb) return null;
+                const isActive = id === currentAlbum.id;
+                const isDragging = activeDraggedQueueId === id;
+                const canReorder = displayQueue.length > 1 && Boolean(onReorderQueue);
+                return (
+                  <div
+                    key={id}
+                    ref={(el) => {
+                      if (el) {
+                        queueRowRefs.current.set(id, el);
+                      } else {
+                        queueRowRefs.current.delete(id);
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 px-2 py-1.5 rounded border text-xs transition-colors ${
+                      isDragging
+                        ? "bg-teal-950/90 border-teal-400 ring-1 ring-teal-400/70 shadow-lg"
+                        : isActive
+                          ? "bg-teal-950/70 border-teal-500 text-teal-200"
+                          : "bg-slate-900 border-slate-800 hover:border-slate-600 text-slate-300"
+                    }`}
+                  >
+                    {canReorder && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => startQueuePointerDrag(id, e)}
+                        title="Drag to reorder in queue"
+                        aria-label={`Drag ${alb.title} to reorder in queue`}
+                        className="p-1 text-slate-500 hover:text-teal-300 touch-none cursor-grab active:cursor-grabbing shrink-0"
+                      >
+                        <GripVertical size={13} />
+                      </button>
+                    )}
+
+                    <span className="text-[10px] text-slate-500 w-5 text-right shrink-0">
+                      {idx + 1}.
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectQueueAlbum(id)}
+                      className="flex-1 min-w-0 text-left truncate py-0.5 hover:text-white"
+                      title={`Play ${alb.artist} — ${alb.title}`}
+                    >
+                      <span className="truncate">
+                        {alb.artist} — {alb.title}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onMoveQueueAlbum && displayQueue.length > 1 && (
+                        <div className="flex sm:hidden items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => onMoveQueueAlbum(id, "up")}
+                            title="Move up in queue"
+                            aria-label={`Move ${alb.title} up in queue`}
+                            className="p-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-30"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === displayQueue.length - 1}
+                            onClick={() => onMoveQueueAlbum(id, "down")}
+                            title="Move down in queue"
+                            aria-label={`Move ${alb.title} down in queue`}
+                            className="p-1.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-30"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        </div>
+                      )}
+
+                      {onRemoveFromQueue && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFromQueue(id)}
+                          title="Remove from queue"
+                          aria-label={`Remove ${alb.title} from queue`}
+                          className="p-1.5 rounded bg-slate-950/70 hover:bg-rose-950/70 border border-slate-800 hover:border-rose-500/60 text-slate-400 hover:text-rose-300 transition-colors"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>

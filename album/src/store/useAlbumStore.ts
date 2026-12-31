@@ -442,7 +442,11 @@ interface AlbumStoreState {
     subsetAlbumIds?: string[],
     poolLabel?: string,
   ) => void;
+  selectQueueAlbum: (albumId: string) => void;
   queueAlbumNext: (albumId: string) => void;
+  reorderRotationQueue: (orderedAlbumIds: string[]) => void;
+  moveRotationQueueAlbum: (albumId: string, direction: "up" | "down") => void;
+  removeFromRotationQueue: (albumId: string) => void;
   stepRotation: (
     direction: "next" | "prev",
     markCurrentCompleted?: boolean,
@@ -2100,41 +2104,54 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     void beginPlaybackSession(get, set, queue[0], null);
   },
 
-  playAlbumFromContext: (albumId, playlistId, subsetAlbumIds, poolLabel) => {
+  playAlbumFromContext: (albumId, playlistId) => {
     const state = get();
     const album = state.albums.find((a) => a.id === albumId);
     if (!album || !isAlbumPlayable(album)) {
       set({
         syncNotice: album
-          ? `"${album.title}" needs a YouTube URL before playback.`
+          ? `"${album.title}" needs a YouTube or SoundCloud URL before playback.`
           : "Album not found.",
       });
       return;
     }
-    if (playlistId) {
-      get().startPlaylistRotation(playlistId, albumId, subsetAlbumIds, poolLabel);
-      return;
-    }
     clearAutoSkipTimer();
-    const queue = state.rotationQueue.includes(albumId)
-      ? state.rotationQueue
-      : [albumId, ...state.rotationQueue];
+    const targetPlaylistId = playlistId ?? null;
     set({
-      rotationQueue: queue,
-      rotationPlaylistId: null,
+      rotationQueue: [],
+      rotationPlaylistId: targetPlaylistId,
       sessionBlock: null,
       sessionEndAlert: null,
       consecutiveErrorSkips: 0,
       rapidEndStreak: 0,
     });
-    void beginPlaybackSession(get, set, albumId, null);
+    void beginPlaybackSession(get, set, albumId, targetPlaylistId);
+  },
+
+  selectQueueAlbum: (albumId) => {
+    const state = get();
+    const album = state.albums.find((a) => a.id === albumId);
+    if (!album || !isAlbumPlayable(album)) {
+      set({
+        syncNotice: album
+          ? `"${album.title}" needs a YouTube or SoundCloud URL before playback.`
+          : "Album not found.",
+      });
+      return;
+    }
+    clearAutoSkipTimer();
+    set({
+      consecutiveErrorSkips: 0,
+      rapidEndStreak: 0,
+    });
+    void beginPlaybackSession(get, set, albumId, state.rotationPlaylistId);
   },
 
   queueAlbumNext: (albumId) => {
     const album = get().albums.find((a) => a.id === albumId);
     if (!album || !isAlbumPlayable(album)) {
       set({
-        syncNotice: "Link a YouTube URL to queue this album for playback.",
+        syncNotice: "Link a YouTube or SoundCloud URL to queue this album for playback.",
       });
       return;
     }
@@ -2153,6 +2170,57 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
         ...filtered.slice(currentIdx + 1),
       ];
       return { rotationQueue: next };
+    });
+  },
+
+  reorderRotationQueue: (orderedAlbumIds) => {
+    set((state) => {
+      const existingSet = new Set(state.rotationQueue);
+      const next: string[] = [];
+      const seen = new Set<string>();
+      for (const id of orderedAlbumIds) {
+        if (!existingSet.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        next.push(id);
+      }
+      for (const id of state.rotationQueue) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          next.push(id);
+        }
+      }
+      return { rotationQueue: next };
+    });
+  },
+
+  moveRotationQueueAlbum: (albumId, direction) => {
+    set((state) => {
+      const idx = state.rotationQueue.indexOf(albumId);
+      if (idx === -1) return {};
+      const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= state.rotationQueue.length) return {};
+      const next = [...state.rotationQueue];
+      [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+      return { rotationQueue: next };
+    });
+  },
+
+  removeFromRotationQueue: (albumId) => {
+    set((state) => {
+      if (!state.rotationQueue.includes(albumId)) return {};
+      const nextQueue = state.rotationQueue.filter((id) => id !== albumId);
+      const nextSessionBlock = state.sessionBlock
+        ? {
+            ...state.sessionBlock,
+            blockAlbumIds: state.sessionBlock.blockAlbumIds.filter(
+              (id) => id !== albumId,
+            ),
+          }
+        : null;
+      return {
+        rotationQueue: nextQueue,
+        sessionBlock: nextSessionBlock,
+      };
     });
   },
 

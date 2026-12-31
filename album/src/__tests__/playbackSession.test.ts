@@ -360,4 +360,78 @@ describe("playback session switching & playbackNonce", () => {
     await useAlbumStore.getState().resetPlaylistShuffleCycle(pl.id);
     expect(useAlbumStore.getState().shuffleCycles[pl.id]).toBeUndefined();
   });
+
+  it("does not populate rotationQueue when clicking Play on a single album in a playlist", () => {
+    // Start with a populated queue first
+    useAlbumStore.getState().startPlaylistRotation("pl_2");
+    expect(useAlbumStore.getState().rotationQueue).toEqual([alb2.id, alb3.id]);
+
+    // Clicking Play on a single album plays just that album with an empty queue
+    useAlbumStore
+      .getState()
+      .playAlbumFromContext(alb3.id, "pl_2", [alb2.id, alb3.id]);
+    let state = useAlbumStore.getState();
+    expect(state.currentAlbumId).toBe(alb3.id);
+    expect(state.rotationPlaylistId).toBe("pl_2");
+    expect(state.rotationQueue).toEqual([]);
+    expect(state.sessionBlock).toBeNull();
+
+    // Queue Next still works cleanly from single-album playback
+    useAlbumStore.getState().queueAlbumNext(alb2.id);
+    state = useAlbumStore.getState();
+    expect(state.rotationQueue).toEqual([alb3.id, alb2.id]);
+  });
+
+  it("reorders, moves up/down, selects, and removes items in the playback queue", () => {
+    useAlbumStore.setState({
+      rotationQueue: [alb1.id, alb2.id, alb3.id],
+      rotationPlaylistId: "pl_2",
+      currentAlbumId: alb1.id,
+      playbackNonce: 1,
+    });
+
+    // Drag reorder
+    useAlbumStore
+      .getState()
+      .reorderRotationQueue([alb3.id, alb1.id, alb2.id, "unknown"]);
+    expect(useAlbumStore.getState().rotationQueue).toEqual([
+      alb3.id,
+      alb1.id,
+      alb2.id,
+    ]);
+
+    // Mobile Up / Down buttons (with edge-clamp checks)
+    useAlbumStore.getState().moveRotationQueueAlbum(alb3.id, "up");
+    expect(useAlbumStore.getState().rotationQueue).toEqual([
+      alb3.id,
+      alb1.id,
+      alb2.id,
+    ]);
+    useAlbumStore.getState().moveRotationQueueAlbum(alb2.id, "up");
+    expect(useAlbumStore.getState().rotationQueue).toEqual([
+      alb3.id,
+      alb2.id,
+      alb1.id,
+    ]);
+    useAlbumStore.getState().moveRotationQueueAlbum(alb3.id, "down");
+    expect(useAlbumStore.getState().rotationQueue).toEqual([
+      alb2.id,
+      alb3.id,
+      alb1.id,
+    ]);
+
+    // Selecting an album inside the queue preserves the queue
+    useAlbumStore.getState().selectQueueAlbum(alb3.id);
+    expect(useAlbumStore.getState().currentAlbumId).toBe(alb3.id);
+    expect(useAlbumStore.getState().rotationQueue).toEqual([
+      alb2.id,
+      alb3.id,
+      alb1.id,
+    ]);
+
+    // Removing an item via X button prunes only that item
+    useAlbumStore.getState().removeFromRotationQueue(alb2.id);
+    expect(useAlbumStore.getState().rotationQueue).toEqual([alb3.id, alb1.id]);
+    expect(useAlbumStore.getState().currentAlbumId).toBe(alb3.id);
+  });
 });

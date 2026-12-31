@@ -504,9 +504,10 @@ export function AlbumShell({
           onPlayerError={store.setPlayerError}
           onAlbumVerified={(id) => store.markAlbumLinkStatus(id, "ok")}
           onStepRotation={store.stepRotation}
-          onSelectQueueAlbum={(id) =>
-            store.playAlbumFromContext(id, store.rotationPlaylistId)
-          }
+          onSelectQueueAlbum={store.selectQueueAlbum}
+          onReorderQueue={store.reorderRotationQueue}
+          onMoveQueueAlbum={store.moveRotationQueueAlbum}
+          onRemoveFromQueue={store.removeFromRotationQueue}
           onCurrentTrackChange={setCurrentPlayingTrack}
           onQuickStartContext={
             store.activeView === "history"
