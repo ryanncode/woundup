@@ -41,8 +41,23 @@ import {
   ROTATION_MODE_META,
   SEASON_LABELS,
   TIME_SLOT_LABELS,
-  useEscapeKey,
+  useDialogFocusTrap,
 } from "./shared";
+
+const ORDERED_ARC_MODES: RotationMode[] = [
+  "sequential",
+  "energy-arc",
+  "energy-ramp",
+  "sonic-drift",
+  "chronological",
+];
+
+const DISCOVERY_RADIO_MODES: RotationMode[] = [
+  "shuffle",
+  "dusty-first",
+  "least-played",
+  "weighted-ab",
+];
 
 interface PlaylistModalProps {
   open: boolean;
@@ -144,6 +159,7 @@ export function PlaylistModal({
   const [applyingImport, setApplyingImport] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const deletionImpact = useMemo(() => {
     if (!editingPlaylist) {
@@ -162,7 +178,7 @@ export function PlaylistModal({
     return initialSections.filter((s) => !keptOrig.has(s)).length;
   }, [editingPlaylist, initialSections, sectionDrafts]);
 
-  useEscapeKey(open, onClose);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   if (!open) return null;
 
@@ -428,56 +444,107 @@ export function PlaylistModal({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="playlist-modal-title"
-      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono"
+      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-3 sm:p-4 font-sans"
+      onClick={onClose}
     >
-      <div className="w-full max-w-5xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 flex-wrap">
-            <h2
-              id="playlist-modal-title"
-              className="text-base font-black uppercase tracking-wider text-slate-100"
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="playlist-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-5xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col focus:outline-none"
+      >
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-800 space-y-2.5 sm:space-y-0 sm:flex sm:items-center sm:justify-between gap-3 shrink-0">
+          <div className="flex items-center justify-between gap-2 min-w-0 sm:flex-1">
+            <div className="flex items-center gap-3 min-w-0">
+              <h2
+                id="playlist-modal-title"
+                className="text-base font-bold text-slate-100 truncate"
+              >
+                {editingPlaylist ? "Edit Playlist" : "New Playlist"}
+              </h2>
+              {editingPlaylist && onImportPlaylistDocument && (
+                <div
+                  role="tablist"
+                  aria-label="Playlist editor tabs"
+                  className="hidden sm:inline-flex items-center gap-0.5 p-0.5 rounded bg-slate-950 border border-slate-800 text-xs shrink-0"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "details"}
+                    onClick={() => setActiveTab("details")}
+                    className={`px-2.5 py-1 rounded font-semibold transition-colors ${
+                      activeTab === "details"
+                        ? "bg-slate-800 text-teal-300"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Details
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "data"}
+                    onClick={handleOpenDataTab}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-semibold transition-colors ${
+                      activeTab === "data"
+                        ? "bg-slate-800 text-teal-300"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    <FileCode2 size={13} />
+                    YAML / JSON
+                  </button>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
             >
-              {editingPlaylist ? "Edit Playlist" : "New Playlist"}
-            </h2>
-            {editingPlaylist && onImportPlaylistDocument && (
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded bg-slate-950 border border-slate-800 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("details")}
-                  className={`px-2.5 py-1 rounded font-bold uppercase transition-colors ${
-                    activeTab === "details"
-                      ? "bg-slate-800 text-teal-300"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  Details
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenDataTab}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-bold uppercase transition-colors ${
-                    activeTab === "data"
-                      ? "bg-slate-800 text-teal-300"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <FileCode2 size={12} />
-                  YAML / JSON
-                </button>
-              </div>
-            )}
+              <X size={18} />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="p-1 text-slate-400 hover:text-white"
-          >
-            <X size={18} />
-          </button>
+          {editingPlaylist && onImportPlaylistDocument && (
+            <div
+              role="tablist"
+              aria-label="Playlist editor tabs"
+              className="flex sm:hidden items-center gap-1 p-0.5 rounded bg-slate-950 border border-slate-800 text-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "details"}
+                onClick={() => setActiveTab("details")}
+                className={`flex-1 px-2.5 py-1.5 rounded font-semibold transition-colors ${
+                  activeTab === "details"
+                    ? "bg-slate-800 text-teal-300"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                Details
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "data"}
+                onClick={handleOpenDataTab}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded font-semibold transition-colors ${
+                  activeTab === "data"
+                    ? "bg-slate-800 text-teal-300"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <FileCode2 size={13} />
+                YAML / JSON
+              </button>
+            </div>
+          )}
         </div>
 
         {activeTab === "data" && editingPlaylist && onImportPlaylistDocument ? (
@@ -536,6 +603,8 @@ export function PlaylistModal({
                   </button>
                   <input
                     ref={fileInputRef}
+                    id="pm-data-load-file"
+                    name="playlistDataFile"
                     type="file"
                     accept=".yaml,.yml,.json,application/json,text/yaml,text/plain"
                     className="hidden"
@@ -592,6 +661,8 @@ export function PlaylistModal({
               </p>
 
               <textarea
+                id="pm-single-playlist-data"
+                name="singlePlaylistData"
                 value={dataText}
                 onChange={(e) => {
                   setDataText(e.target.value);
@@ -663,10 +734,15 @@ export function PlaylistModal({
               {/* Left Column: Core Metadata */}
               <div className="space-y-3.5">
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                  <label
+                    htmlFor="pm-playlist-name"
+                    className="block text-xs font-semibold text-slate-200 mb-1"
+                  >
                     Playlist Name *
                   </label>
                   <input
+                    id="pm-playlist-name"
+                    name="playlistName"
                     type="text"
                     required
                     value={name}
@@ -678,11 +754,16 @@ export function PlaylistModal({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                  <label
+                    htmlFor="pm-playlist-desc"
+                    className="block text-xs font-semibold text-slate-200 mb-1"
+                  >
                     Description &amp; Vibe Notes
                   </label>
                   <textarea
-                    rows={6}
+                    id="pm-playlist-desc"
+                    name="playlistDescription"
+                    rows={5}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Describe the sonic mood, pacing, or setting for this rotation..."
@@ -691,24 +772,34 @@ export function PlaylistModal({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                  <label
+                    htmlFor="pm-playlist-tags"
+                    className="block text-xs font-semibold text-slate-200 mb-1"
+                  >
                     Playlist Tags (comma-separated)
                   </label>
                   <input
+                    id="pm-playlist-tags"
+                    name="playlistTags"
                     type="text"
                     value={tagsInput}
                     onChange={(e) => setTagsInput(e.target.value)}
                     placeholder="dub-techno, nocturnal, deep, 128bpm"
-                    className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 font-mono text-xs text-slate-100 focus:outline-none"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                    <label
+                      htmlFor="pm-time-slot"
+                      className="block text-xs font-semibold text-slate-200 mb-1"
+                    >
                       Time of Day Slot
                     </label>
                     <select
+                      id="pm-time-slot"
+                      name="playlistTimeSlot"
                       value={timeSlot}
                       onChange={(e) =>
                         setTimeSlot(e.target.value as TimeSlot | "")
@@ -726,10 +817,15 @@ export function PlaylistModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                    <label
+                      htmlFor="pm-season-slot"
+                      className="block text-xs font-semibold text-slate-200 mb-1"
+                    >
                       Season Slot
                     </label>
                     <select
+                      id="pm-season-slot"
+                      name="playlistSeasonSlot"
                       value={season}
                       onChange={(e) =>
                         setSeason(e.target.value as SeasonSlot | "")
@@ -752,16 +848,21 @@ export function PlaylistModal({
               {/* Right Column: Sub Sections Manager */}
               <div className="p-3.5 rounded bg-slate-950/70 border border-slate-800 space-y-2.5 flex flex-col">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-[11px] font-bold uppercase text-slate-300">
+                  <label
+                    htmlFor="pm-new-section"
+                    className="text-xs font-semibold text-slate-200"
+                  >
                     Sub Sections ({sectionDrafts.length})
                   </label>
-                  <span className="text-[10px] text-slate-500">
-                    New sub sections are added at the top
+                  <span className="text-[11px] text-slate-500">
+                    Added at the top
                   </span>
                 </div>
 
                 <div className="flex items-center gap-1.5">
                   <input
+                    id="pm-new-section"
+                    name="newSectionName"
                     type="text"
                     value={newSectionInput}
                     onChange={(e) => {
@@ -775,13 +876,13 @@ export function PlaylistModal({
                       }
                     }}
                     placeholder="New sub section name..."
-                    className="flex-1 min-w-0 bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 placeholder-slate-600 focus:outline-none"
+                    className="flex-1 min-w-0 bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 placeholder-slate-500 focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={handleAddSection}
                     disabled={!newSectionInput.trim()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase text-[10px] border border-teal-400 shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-semibold text-xs border border-teal-400 shrink-0"
                   >
                     <Plus size={12} />
                     Add
@@ -797,6 +898,8 @@ export function PlaylistModal({
                     {sectionDrafts.map((draft, idx) => (
                       <div key={draft.id} className="flex items-center gap-1">
                         <input
+                          id={`pm-sec-${draft.id}`}
+                          name={`sectionName_${idx}`}
                           type="text"
                           value={draft.name}
                           onChange={(e) => {
@@ -848,30 +951,34 @@ export function PlaylistModal({
                     ))}
                   </div>
                 ) : (
-                  <p className="py-6 text-center text-[11px] text-slate-500 border border-dashed border-slate-800 rounded">
-                    No sub sections yet. Add one above to group albums.
+                  <p className="py-3 px-3 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded">
+                    Optional — add sub sections like <em>Warm-Up</em>, <em>Daily Rotation</em>, or <em>Late Night</em> to group albums.
                   </p>
                 )}
 
-                <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>{BACK_CATALOGUE_LABEL} (always last)</span>
                   <span>
                     {removedOriginalCount > 0
-                      ? `${removedOriginalCount} removed -> moves albums to ${BACK_CATALOGUE_LABEL}`
+                      ? `${removedOriginalCount} removed → moves albums to ${BACK_CATALOGUE_LABEL}`
                       : "Unassigned albums appear here"}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Rotation Mode (3x3 grid across full width) */}
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1.5">
+            {/* Rotation Mode grouped by intent (Ordered & Arc vs Discovery & Radio) */}
+            <fieldset className="space-y-3">
+              <legend className="block text-xs font-semibold text-slate-200">
                 Rotation Mode
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {(Object.keys(ROTATION_MODE_META) as RotationMode[]).map(
-                  (m) => {
+              </legend>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-mono uppercase tracking-wider text-teal-400">
+                  Ordered &amp; Arc
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {ORDERED_ARC_MODES.map((m) => {
                     const meta = ROTATION_MODE_META[m];
                     const active = rotationMode === m;
                     return (
@@ -880,24 +987,56 @@ export function PlaylistModal({
                         type="button"
                         aria-pressed={active}
                         onClick={() => setRotationMode(m)}
-                        className={`text-left p-2 rounded border transition-colors ${
+                        className={`text-left p-2.5 rounded border transition-colors ${
                           active
                             ? "bg-teal-950/60 border-teal-500 text-teal-200"
-                            : "bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600"
+                            : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600"
                         }`}
                       >
-                        <div className="font-bold text-[11px] uppercase leading-tight">
+                        <div className="font-semibold text-xs leading-tight">
                           {meta.label}
                         </div>
-                        <div className="text-[10px] opacity-75 mt-0.5 leading-snug">
+                        <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
                           {meta.hint}
                         </div>
                       </button>
                     );
-                  },
-                )}
+                  })}
+                </div>
               </div>
-            </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-mono uppercase tracking-wider text-amber-300">
+                  Discovery &amp; Radio
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  {DISCOVERY_RADIO_MODES.map((m) => {
+                    const meta = ROTATION_MODE_META[m];
+                    const active = rotationMode === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setRotationMode(m)}
+                        className={`text-left p-2.5 rounded border transition-colors ${
+                          active
+                            ? "bg-teal-950/60 border-teal-500 text-teal-200"
+                            : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        <div className="font-semibold text-xs leading-tight">
+                          {meta.label}
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                          {meta.hint}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </fieldset>
           </div>
 
           <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-900 shrink-0 rounded-b">
@@ -934,8 +1073,13 @@ export function PlaylistModal({
 
                 {deletionImpact.exclusiveAlbums.length > 0 && (
                   <div className="space-y-1.5">
-                    <label className="flex items-start gap-2 cursor-pointer text-slate-200">
+                    <label
+                      htmlFor="pm-remove-orphans"
+                      className="flex items-start gap-2 cursor-pointer text-slate-200"
+                    >
                       <input
+                        id="pm-remove-orphans"
+                        name="removeOrphanedAlbums"
                         type="checkbox"
                         checked={removeOrphanedAlbums}
                         onChange={(e) =>

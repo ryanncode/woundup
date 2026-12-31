@@ -15,8 +15,8 @@ export function Footer() {
                 Wound<span className="text-teal-500">Up</span>
               </span>
             </div>
-            <p className="text-slate-400 text-sm leading-relaxed mb-6 font-mono">
-              The autonomous broadcasting engine for recorded DJ sets. Continuous, intelligent routing for any mood.
+            <p className="text-slate-400 text-sm leading-relaxed mb-6">
+              The autonomous broadcasting engine for recorded DJ sets, paired with local-first Album Rotation playlists.
             </p>
           </div>
           
@@ -24,7 +24,7 @@ export function Footer() {
             <h3 className="text-slate-100 font-bold mb-4 uppercase tracking-widest text-xs">Product</h3>
             <ul className="space-y-3">
               <li><Link href="/features" className="text-slate-400 hover:text-slate-200 transition-colors">Wound Up Platform</Link></li>
-              <li><Link href="/album" className="text-slate-400 hover:text-teal-400 transition-colors">Album Rotation PWA</Link></li>
+              <li><Link href="/album" className="text-slate-400 hover:text-teal-400 transition-colors">Album Rotation</Link></li>
               <li><Link href="/vici" className="text-slate-400 hover:text-slate-200 transition-colors">Vici Engine Info</Link></li>
               <li><a href="https://dj.woundup.org" className="text-slate-400 hover:text-teal-400 transition-colors">Launch Vici App</a></li>
             </ul>
@@ -61,7 +61,7 @@ export function Footer() {
             </Link>
             <Link
               href="/album"
-              aria-label="Album Rotation PWA"
+              aria-label="Album Rotation"
               className="text-slate-400 hover:text-slate-200 transition-colors"
             >
               <Disc size={18} />

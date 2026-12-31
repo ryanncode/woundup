@@ -21,6 +21,7 @@ export function AlbumApp() {
   const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
   const [installPromptAvailable, setInstallPromptAvailable] = useState(false);
   const [swUpdateReady, setSwUpdateReady] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
   const waitingWorkerRef = useRef<ServiceWorker | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
 
@@ -155,6 +156,7 @@ export function AlbumApp() {
     const releaseWakeLock = () => {
       const sentinel = wakeLockRef.current;
       wakeLockRef.current = null;
+      setWakeLockActive(false);
       if (sentinel && !sentinel.released) {
         void sentinel.release().catch(() => {});
       }
@@ -177,9 +179,11 @@ export function AlbumApp() {
             return;
           }
           wakeLockRef.current = sentinel;
+          setWakeLockActive(true);
           sentinel.addEventListener("release", () => {
             if (wakeLockRef.current === sentinel) {
               wakeLockRef.current = null;
+              setWakeLockActive(false);
             }
           });
         })
@@ -232,6 +236,7 @@ export function AlbumApp() {
       onPromptInstall={handlePromptInstall}
       swUpdateReady={swUpdateReady}
       onReloadForSwUpdate={handleReloadForSwUpdate}
+      wakeLockActive={wakeLockActive}
     />
   );
 }

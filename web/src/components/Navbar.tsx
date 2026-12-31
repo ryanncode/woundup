@@ -16,6 +16,10 @@ export function Navbar() {
   const isAlbumRoute =
     pathname === "/album" || pathname.startsWith("/album/");
 
+  if (isAlbumRoute) {
+    return null;
+  }
+
   return (
     <nav className="fixed top-0 w-full z-50 bg-slate-900 border-b-2 border-slate-700 shadow-md">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">

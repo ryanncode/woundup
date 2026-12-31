@@ -1353,6 +1353,47 @@ export function parseMarkdownPlaylist(
         }
       }
 
+      // Fallback for plain unformatted album list entries:
+      // e.g. "- Artist - Album (Year)", "- Artist — Album", "1. Artist — *Album* (1998)"
+      if (
+        plainBody.length <= 140 &&
+        !/[.!?]$/.test(plainBody) &&
+        (/[–—]|\s-\s/.test(plainBody) || /\((?:19|20)\d{2}\)/.test(plainBody))
+      ) {
+        const { artist, title, year } = splitArtistAndTitle(body);
+        const looksLikeProse =
+          artist.split(/\s+/).length > 7 ||
+          title.split(/\s+/).length > 10 ||
+          /^(?:note|tip|warning|summary|goal|rule|step|total)\b/i.test(artist);
+        if (
+          title &&
+          artist !== "Unknown Artist" &&
+          !looksLikeProse &&
+          (year !== undefined || /[–—]|\s-\s/.test(plainBody))
+        ) {
+          const albumSignals = hasAlbumMetadataSignals(
+            body,
+            currentHeading,
+            year,
+          );
+          const item = pushItem({
+            tempId: generateId("imp"),
+            title,
+            artist,
+            year,
+            kind: inferKind(title, currentHeading, isNumbered, albumSignals),
+            tags: currentSectionTags,
+            confidence: year !== undefined ? "medium" : "low",
+            selected: true,
+            rawSource: trimmed,
+          });
+          if (isNumbered) {
+            recentNumberedItems.push(item);
+          }
+          continue;
+        }
+      }
+
       // Non-album bullet (e.g. prose bullet or brainstorm note)
       lastAlbumItem = null;
       proseBlocks.push(`* ${plainBody}`);
@@ -1384,12 +1425,20 @@ export function parseMarkdownPlaylist(
 
   const dedupedItems = dedupeItems(items);
 
-  const fileSlugTag = normalizeTag(
+  const rawFileSlug = normalizeTag(
     fileName.replace(/\.(?:playlist|playlists)\.md$/i, "").replace(/\.md$/i, ""),
   );
+  const PLACEHOLDER_SLUGS = new Set([
+    "pasted-playlist",
+    "pasted",
+    "untitled",
+    "playlist",
+    "notes",
+  ]);
+  const fileSlugTag = PLACEHOLDER_SLUGS.has(rawFileSlug) ? "" : rawFileSlug;
   const allItemTags = dedupedItems.flatMap((it) => it.tags);
   const playlistTags = normalizeTags([
-    fileSlugTag,
+    ...(fileSlugTag ? [fileSlugTag] : []),
     ...(timeSlot ? [timeSlot] : []),
     ...(season ? [season] : []),
     ...allItemTags.slice(0, 8),

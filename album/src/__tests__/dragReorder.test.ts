@@ -40,6 +40,14 @@ describe("stepLiveReorder", () => {
       "b",
       "c",
     ]);
+
+    // Exact midpoint drop of 'b' onto 'a' center (100 + 20 = 120) swaps before 'a'
+    expect(stepLiveReorder(["a", "b", "c", "d"], "b", 120, rects)).toEqual([
+      "b",
+      "a",
+      "c",
+      "d",
+    ]);
   });
 
   it("avoids oscillation when swapping a compact row across a tall expanded neighbor", () => {

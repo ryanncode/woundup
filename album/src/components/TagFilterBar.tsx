@@ -44,26 +44,32 @@ export function TagFilterBar({
   }
 
   return (
-    <div className="bg-slate-900/90 border border-slate-800 rounded p-3 space-y-3 font-mono">
+    <div className="bg-slate-900/90 border border-slate-800 rounded p-3 space-y-3 font-sans">
       {/* Search + Matrix Toggle */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-52">
+          <label htmlFor="library-tag-search" className="sr-only">
+            Search albums by title, artist, year, tags, notes, or URL
+          </label>
           <Search
             size={14}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none"
           />
           <input
+            id="library-tag-search"
+            name="libraryTagSearch"
             type="text"
             value={filter.searchText}
             onChange={(e) => onChangeFilter({ searchText: e.target.value })}
-            placeholder="Filter title, artist, year, notes, or OLAK5uy_..."
-            className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded pl-9 pr-8 py-1.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none"
+            placeholder="Search title, artist, year, tags, notes, or URL..."
+            className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded pl-9 pr-8 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
           />
           {filter.searchText && (
             <button
               type="button"
               onClick={() => onChangeFilter({ searchText: "" })}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
             >
               <X size={13} />
             </button>
@@ -111,7 +117,12 @@ export function TagFilterBar({
           onSubmit={handleSaveQuery}
           className="flex items-center gap-2 pt-1 border-t border-slate-800"
         >
+          <label htmlFor="save-tag-query-name" className="sr-only">
+            Saved filter name
+          </label>
           <input
+            id="save-tag-query-name"
+            name="savedQueryName"
             type="text"
             value={queryName}
             onChange={(e) => setQueryName(e.target.value)}

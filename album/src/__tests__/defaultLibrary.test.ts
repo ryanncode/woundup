@@ -60,6 +60,7 @@ describe("defaultLibrary starter playlists", () => {
     for (const alb of document.albums) {
       expect(isAlbumPlayable(alb)).toBe(true);
       expect(alb.sourceUrl?.startsWith("https://")).toBe(true);
+      expect(alb.coverUrl?.startsWith("https://i.ytimg.com/")).toBe(true);
       expect(alb.year).toBeGreaterThanOrEqual(1977);
       expect(alb.energy).toBeGreaterThanOrEqual(1);
       expect(alb.energy).toBeLessThanOrEqual(5);

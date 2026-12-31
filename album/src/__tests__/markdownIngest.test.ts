@@ -451,4 +451,40 @@ Soft tape saturation anchors this closing stretch.
       "Also Empty",
     ]);
   });
+
+  it("extracts plain unformatted bullet/numbered lists into subsections and omits pasted-playlist junk tag", () => {
+    const md = `# Late Night Listening
+
+## Warm Up
+- Boards of Canada - Music Has the Right to Children (1998)
+1. Burial — Untrue (2007)
+
+## Deep Focus
+- Biosphere - Substrata (1997)
+`;
+
+    const parsed = parseMarkdownPlaylist("pasted-playlist.md", md);
+    expect(parsed.playlistName).toBe("Late Night Listening");
+    expect(parsed.tags).not.toContain("pasted-playlist");
+    expect(parsed.sectionOrder).toEqual(["Warm Up", "Deep Focus"]);
+    expect(parsed.items).toHaveLength(3);
+    expect(parsed.items[0]).toMatchObject({
+      artist: "Boards of Canada",
+      title: "Music Has the Right to Children",
+      year: 1998,
+      sections: ["Warm Up"],
+    });
+    expect(parsed.items[1]).toMatchObject({
+      artist: "Burial",
+      title: "Untrue",
+      year: 2007,
+      sections: ["Warm Up"],
+    });
+    expect(parsed.items[2]).toMatchObject({
+      artist: "Biosphere",
+      title: "Substrata",
+      year: 1997,
+      sections: ["Deep Focus"],
+    });
+  });
 });

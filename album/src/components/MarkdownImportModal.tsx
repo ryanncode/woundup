@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   Check,
@@ -39,7 +39,11 @@ import {
   buildYouTubeSearchUrls,
   parseYouTubeInput,
 } from "../youtube/urlParser";
-import { SEASON_LABELS, TIME_SLOT_LABELS, useEscapeKey } from "./shared";
+import {
+  SEASON_LABELS,
+  TIME_SLOT_LABELS,
+  useDialogFocusTrap,
+} from "./shared";
 
 interface MarkdownImportModalProps {
   open: boolean;
@@ -91,6 +95,14 @@ export function MarkdownImportModal({
     document: LibraryDocument;
     format: "yaml" | "json";
   } | null>(null);
+  const [structuredImportMode, setStructuredImportMode] = useState<
+    "merge" | "replace"
+  >("merge");
+  const [structuredIncludeHistory, setStructuredIncludeHistory] =
+    useState(true);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeStaged = stagedPlaylists[activeIndex] ?? null;
 
@@ -112,7 +124,7 @@ export function MarkdownImportModal({
     };
   }, [stagedPlaylists]);
 
-  useEscapeKey(open, onClose);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   if (!open) return null;
 
@@ -212,8 +224,9 @@ export function MarkdownImportModal({
     try {
       await onImportDocument(
         structuredRedirect.document,
-        "merge",
-        Boolean(structuredRedirect.document.playbackHistory?.length),
+        structuredImportMode,
+        structuredIncludeHistory &&
+          Boolean(structuredRedirect.document.playbackHistory?.length),
       );
       setStructuredRedirect(null);
       setPasteText("");
@@ -331,22 +344,28 @@ export function MarkdownImportModal({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="markdown-import-modal-title"
-      className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-3 sm:p-5 font-mono"
+      className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-3 sm:p-5 font-sans"
+      onClick={onClose}
     >
-      <div className="w-full max-w-5xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[92vh] flex flex-col">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="markdown-import-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-5xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[92vh] flex flex-col focus:outline-none"
+      >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div>
+        <div className="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <h2
               id="markdown-import-modal-title"
-              className="text-base font-black uppercase tracking-wider text-slate-100"
+              className="text-base font-bold text-slate-100"
             >
               Import Playlists (.md, .yaml, .json)
             </h2>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-xs text-slate-400 mt-0.5">
               Imports structured YAML/JSON playlist &amp; library files directly,
               or parses unstructured Markdown notes into albums, links, and descriptions.
             </p>
@@ -355,7 +374,7 @@ export function MarkdownImportModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="p-1 text-slate-400 hover:text-white"
+            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
           >
             <X size={18} />
           </button>
@@ -363,42 +382,65 @@ export function MarkdownImportModal({
 
         {/* Input Source Toolbar */}
         <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center gap-2 text-xs">
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400 cursor-pointer">
+          <button
+            type="button"
+            onClick={() => filesInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold border border-teal-400"
+          >
             <Upload size={13} />
             Select Files
-            <input
-              type="file"
-              multiple
-              accept=".md,.markdown,.txt,.yaml,.yml,.json,application/json,text/yaml,text/plain"
-              onChange={(e) => void ingestFiles(e.target.files)}
-              className="hidden"
-            />
-          </label>
-
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold uppercase border border-slate-700 cursor-pointer">
-            <FolderOpen size={13} />
-            Select Playlist Folder
-            <input
-              type="file"
-              // @ts-expect-error webkitdirectory is non-standard but supported in Chromium/Safari/Firefox
-              webkitdirectory=""
-              multiple
-              onChange={(e) => void ingestFiles(e.target.files)}
-              className="hidden"
-            />
-          </label>
+          </button>
+          <input
+            ref={filesInputRef}
+            id="import-select-files"
+            name="importSelectFiles"
+            type="file"
+            multiple
+            accept=".md,.markdown,.txt,.yaml,.yml,.json,application/json,text/yaml,text/plain"
+            onChange={(e) => {
+              void ingestFiles(e.target.files);
+              e.target.value = "";
+            }}
+            className="hidden"
+          />
 
           <button
             type="button"
-            onClick={() => setPasteMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-bold uppercase"
+            onClick={() => folderInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-700"
+          >
+            <FolderOpen size={13} />
+            Select Folder
+          </button>
+          <input
+            ref={folderInputRef}
+            id="import-select-folder"
+            name="importSelectFolder"
+            type="file"
+            // @ts-expect-error webkitdirectory is non-standard but supported in Chromium/Safari/Firefox
+            webkitdirectory=""
+            multiple
+            onChange={(e) => {
+              void ingestFiles(e.target.files);
+              e.target.value = "";
+            }}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={() => {
+              setStructuredRedirect(null);
+              setPasteMode((v) => !v);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 font-semibold"
           >
             <FileText size={13} />
-            {pasteMode ? "Back to Staging" : "Paste Text"}
+            {pasteMode ? "Back to Preview" : "Paste Text"}
           </button>
 
-          {stagedPlaylists.length > 0 && (
-            <div className="ml-auto flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+          {stagedPlaylists.length > 0 && !structuredRedirect && (
+            <div className="ml-auto flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
               <span>{totals.playlists} playlist(s)</span>
               <span>·</span>
               <span className="text-teal-400">
@@ -418,91 +460,170 @@ export function MarkdownImportModal({
           </div>
         )}
 
-        {structuredRedirect && (
-          <div className="mx-5 mt-3 px-4 py-3 rounded bg-teal-950/60 border border-teal-500/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-100">
-            <div className="space-y-0.5 min-w-0">
-              <div className="font-bold uppercase tracking-wider text-teal-300">
-                Ready to Import {structuredRedirect.format.toUpperCase()}
-              </div>
-              <p className="font-sans text-slate-200">
-                <strong>{structuredRedirect.fileName}</strong> —{" "}
-                {structuredRedirect.document.playlists.length} playlist
-                {structuredRedirect.document.playlists.length === 1 ? "" : "s"},{" "}
-                {structuredRedirect.document.albums.length} album
-                {structuredRedirect.document.albums.length === 1 ? "" : "s"}
-                {structuredRedirect.document.playbackHistory?.length
-                  ? `, ${structuredRedirect.document.playbackHistory.length} history`
-                  : ""}
-                . Merges safely without overwriting other playlists.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={importing}
-                onClick={() => void handleImportStructuredRedirect()}
-                className="px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-50 border border-teal-400 text-white font-bold uppercase text-[11px]"
-              >
-                {importing
-                  ? "Importing..."
-                  : `Import ${structuredRedirect.format.toUpperCase()}`}
-              </button>
-              <button
-                type="button"
-                onClick={() => setStructuredRedirect(null)}
-                className="px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px]"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col lg:flex-row">
-          {pasteMode || stagedPlaylists.length === 0 ? (
+          {structuredRedirect ? (
+            <div className="flex-1 p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="p-4 rounded bg-teal-950/50 border border-teal-500/70 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-mono text-xs font-bold uppercase tracking-wider text-teal-300">
+                      Detected Structured {structuredRedirect.format.toUpperCase()}
+                    </div>
+                    <p className="text-sm text-slate-100">
+                      <strong>{structuredRedirect.fileName}</strong> —{" "}
+                      <span className="font-mono">
+                        {structuredRedirect.document.playlists.length}
+                      </span>{" "}
+                      playlist
+                      {structuredRedirect.document.playlists.length === 1
+                        ? ""
+                        : "s"}
+                      ,{" "}
+                      <span className="font-mono">
+                        {structuredRedirect.document.albums.length}
+                      </span>{" "}
+                      album
+                      {structuredRedirect.document.albums.length === 1
+                        ? ""
+                        : "s"}
+                      {structuredRedirect.document.playbackHistory?.length
+                        ? `, ${structuredRedirect.document.playbackHistory.length} history events`
+                        : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStructuredRedirect(null)}
+                    className="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs shrink-0"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                {structuredRedirect.document.playlists.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {structuredRedirect.document.playlists.map((pl) => (
+                      <span
+                        key={pl.id}
+                        className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-700 text-xs text-slate-200"
+                      >
+                        {pl.name}{" "}
+                        <span className="font-mono text-[11px] text-teal-400">
+                          ({pl.albumIds.length})
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-teal-800/60 flex flex-wrap items-center gap-4">
+                  <label
+                    htmlFor="structured-import-merge"
+                    className="flex items-center gap-1.5 cursor-pointer text-slate-200"
+                  >
+                    <input
+                      id="structured-import-merge"
+                      type="radio"
+                      name="structuredImportMode"
+                      checked={structuredImportMode === "merge"}
+                      onChange={() => setStructuredImportMode("merge")}
+                      className="accent-teal-500"
+                    />
+                    <span>Merge (keep other playlists)</span>
+                  </label>
+                  <label
+                    htmlFor="structured-import-replace"
+                    className="flex items-center gap-1.5 cursor-pointer text-amber-200"
+                  >
+                    <input
+                      id="structured-import-replace"
+                      type="radio"
+                      name="structuredImportMode"
+                      checked={structuredImportMode === "replace"}
+                      onChange={() => setStructuredImportMode("replace")}
+                      className="accent-teal-500"
+                    />
+                    <span>Replace entire library</span>
+                  </label>
+                  {Boolean(
+                    structuredRedirect.document.playbackHistory?.length,
+                  ) && (
+                    <label
+                      htmlFor="structured-import-history"
+                      className="flex items-center gap-1.5 cursor-pointer text-slate-300"
+                    >
+                      <input
+                        id="structured-import-history"
+                        name="structuredIncludeHistory"
+                        type="checkbox"
+                        checked={structuredIncludeHistory}
+                        onChange={(e) =>
+                          setStructuredIncludeHistory(e.target.checked)
+                        }
+                        className="accent-teal-500"
+                      />
+                      <span>Include playback history</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : pasteMode || stagedPlaylists.length === 0 ? (
             <div className="flex-1 p-5 overflow-y-auto space-y-3 text-xs">
               {!pasteMode && stagedPlaylists.length === 0 ? (
                 <div className="border-2 border-dashed border-slate-700 rounded p-8 text-center space-y-3">
-                  <p className="text-slate-300 font-bold uppercase">
-                    Select one or more <code>.playlist.md</code> files, or the
-                    entire playlist folder
+                  <p className="text-slate-200 font-semibold text-sm">
+                    Select{" "}
+                    <code className="font-mono text-teal-300">.md</code>,{" "}
+                    <code className="font-mono text-teal-300">.yaml</code>, or{" "}
+                    <code className="font-mono text-teal-300">.json</code>{" "}
+                    files — or paste text above
                   </p>
-                  <p className="text-slate-500 max-w-xl mx-auto leading-relaxed">
-                    All parsing happens locally in your browser. Albums without
-                    YouTube links yet are imported as{" "}
-                    <span className="text-amber-300">Unlinked</span> with
-                    one-click YT Music / YouTube search buttons so you can paste
-                    the actual album URLs anytime.
+                  <p className="text-slate-400 max-w-xl mx-auto leading-relaxed">
+                    All parsing happens locally in your browser. Structured
+                    YAML/JSON files import directly, while Markdown notes are
+                    extracted into albums and subsections with one-click YouTube
+                    search helpers for any unlinked items.
                   </p>
                 </div>
               ) : (
                 <>
                   <div className="flex items-center gap-2">
-                    <label className="text-[11px] text-slate-400 uppercase">
+                    <label
+                      htmlFor="import-paste-filename"
+                      className="text-xs text-slate-300 font-medium"
+                    >
                       Filename / Hint:
                     </label>
                     <input
+                      id="import-paste-filename"
+                      name="importPasteFilename"
                       type="text"
                       value={pasteName}
                       onChange={(e) => setPasteName(e.target.value)}
-                      className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-slate-100 focus:outline-none focus:border-teal-500"
+                      className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-slate-100 font-mono focus:outline-none focus:border-teal-500"
                     />
                   </div>
+                  <label htmlFor="import-paste-content" className="sr-only">
+                    Paste Markdown, YAML, or JSON playlist contents
+                  </label>
                   <textarea
+                    id="import-paste-content"
+                    name="importPasteContent"
                     rows={12}
                     value={pasteText}
                     onChange={(e) => setPasteText(e.target.value)}
-                    placeholder="Paste your .playlist.md contents here..."
-                    className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded p-3 text-slate-100 placeholder-slate-700 focus:outline-none"
+                    placeholder="Paste Markdown playlist notes, YAML, or JSON (including AI-chat ```yaml blocks)..."
+                    className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded p-3 text-slate-100 font-mono text-xs placeholder-slate-500 focus:outline-none"
                   />
                   <button
                     type="button"
                     disabled={!pasteText.trim()}
                     onClick={handleParsePasted}
-                    className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                    className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-semibold border border-teal-400"
                   >
-                    Parse Markdown
+                    Parse / Preview
                   </button>
                 </>
               )}
@@ -552,10 +673,15 @@ export function MarkdownImportModal({
                   <div className="bg-slate-950/60 border border-slate-800 rounded p-3.5 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div className="sm:col-span-2">
-                        <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                        <label
+                          htmlFor="import-staged-playlist-name"
+                          className="block text-[11px] font-medium text-slate-300 mb-1"
+                        >
                           Playlist Name
                         </label>
                         <input
+                          id="import-staged-playlist-name"
+                          name="stagedPlaylistName"
                           type="text"
                           value={activeStaged.playlistName}
                           onChange={(e) =>
@@ -568,10 +694,15 @@ export function MarkdownImportModal({
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                        <label
+                          htmlFor="import-staged-playlist-tags"
+                          className="block text-[11px] font-medium text-slate-300 mb-1"
+                        >
                           Tags
                         </label>
                         <input
+                          id="import-staged-playlist-tags"
+                          name="stagedPlaylistTags"
                           type="text"
                           value={activeStaged.tags.join(", ")}
                           onChange={(e) =>
@@ -587,10 +718,15 @@ export function MarkdownImportModal({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                        <label
+                          htmlFor="import-staged-time-slot"
+                          className="block text-[11px] font-medium text-slate-300 mb-1"
+                        >
                           Time of Day Slot
                         </label>
                         <select
+                          id="import-staged-time-slot"
+                          name="stagedTimeSlot"
                           value={activeStaged.timeSlot ?? ""}
                           onChange={(e) =>
                             updateActivePlaylist((pl) => ({
@@ -612,10 +748,15 @@ export function MarkdownImportModal({
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                        <label
+                          htmlFor="import-staged-season-slot"
+                          className="block text-[11px] font-medium text-slate-300 mb-1"
+                        >
                           Season Slot
                         </label>
                         <select
+                          id="import-staged-season-slot"
+                          name="stagedSeasonSlot"
                           value={activeStaged.season ?? ""}
                           onChange={(e) =>
                             updateActivePlaylist((pl) => ({
@@ -639,11 +780,16 @@ export function MarkdownImportModal({
                     </div>
 
                     <div>
-                      <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                      <label
+                        htmlFor="import-staged-description"
+                        className="block text-[11px] font-medium text-slate-300 mb-1"
+                      >
                         Combined Prose Description (
                         {activeStaged.description.length} chars)
                       </label>
                       <textarea
+                        id="import-staged-description"
+                        name="stagedDescription"
                         rows={4}
                         value={activeStaged.description}
                         onChange={(e) =>
@@ -652,7 +798,7 @@ export function MarkdownImportModal({
                             description: e.target.value,
                           }))
                         }
-                        className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded p-2.5 text-slate-200 text-[11px] leading-relaxed focus:outline-none"
+                        className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded p-2.5 text-slate-200 text-xs leading-relaxed focus:outline-none"
                       />
                     </div>
                   </div>
@@ -703,6 +849,8 @@ export function MarkdownImportModal({
                           Fix Flipped Slots
                         </span>
                         <select
+                          id="import-slot-scope"
+                          name="importSlotScope"
                           value={slotScope}
                           onChange={(e) =>
                             setSlotScope(e.target.value as "all" | "selected")
@@ -803,7 +951,10 @@ export function MarkdownImportModal({
                           >
                             <div className="flex flex-wrap items-center gap-2">
                               <input
+                                id={`imp-sel-${item.tempId}`}
+                                name={`impSel_${item.tempId}`}
                                 type="checkbox"
+                                aria-label={`Include ${item.artist} — ${item.title}`}
                                 checked={item.selected}
                                 onChange={(e) =>
                                   updateItem(item.tempId, {
@@ -814,7 +965,10 @@ export function MarkdownImportModal({
                               />
 
                               <input
+                                id={`imp-art-${item.tempId}`}
+                                name={`impArtist_${item.tempId}`}
                                 type="text"
+                                aria-label="Artist"
                                 value={item.artist}
                                 onChange={(e) =>
                                   updateItem(item.tempId, {
@@ -834,13 +988,17 @@ export function MarkdownImportModal({
                                   )
                                 }
                                 title="Swap Artist & Album"
+                                aria-label="Swap Artist and Album"
                                 className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-white"
                               >
                                 <ArrowLeftRight size={12} />
                               </button>
 
                               <input
+                                id={`imp-ttl-${item.tempId}`}
+                                name={`impTitle_${item.tempId}`}
                                 type="text"
+                                aria-label="Album or Mix Title"
                                 value={item.title}
                                 onChange={(e) =>
                                   updateItem(item.tempId, {
@@ -852,6 +1010,8 @@ export function MarkdownImportModal({
                               />
 
                               <input
+                                id={`imp-yr-${item.tempId}`}
+                                name={`impYear_${item.tempId}`}
                                 type="text"
                                 inputMode="numeric"
                                 value={getItemYearInput(item)}
@@ -889,12 +1049,16 @@ export function MarkdownImportModal({
                                   )
                                 }
                                 title="Rotate row slots: Artist → Album → Year → Artist"
+                                aria-label="Rotate Artist, Album, and Year slots"
                                 className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-400 hover:text-teal-300"
                               >
                                 <RotateCw size={12} />
                               </button>
 
                               <select
+                                id={`imp-kind-${item.tempId}`}
+                                name={`impKind_${item.tempId}`}
+                                aria-label="Release type"
                                 value={item.kind}
                                 onChange={(e) =>
                                   updateItem(item.tempId, {
@@ -922,7 +1086,10 @@ export function MarkdownImportModal({
 
                             {item.notes !== undefined && (
                               <input
+                                id={`imp-notes-${item.tempId}`}
+                                name={`impNotes_${item.tempId}`}
                                 type="text"
+                                aria-label="Album description or notes"
                                 value={item.notes}
                                 onChange={(e) =>
                                   updateItem(item.tempId, {
@@ -960,7 +1127,10 @@ export function MarkdownImportModal({
                                   className="text-slate-500 shrink-0"
                                 />
                                 <input
+                                  id={`imp-url-${item.tempId}`}
+                                  name={`impUrl_${item.tempId}`}
                                   type="text"
+                                  aria-label={`Stream URL for ${item.title}`}
                                   value={item.sourceUrl ?? ""}
                                   onChange={(e) =>
                                     handlePasteItemUrl(
@@ -968,7 +1138,7 @@ export function MarkdownImportModal({
                                       e.target.value,
                                     )
                                   }
-                                  placeholder="Paste OLAK5uy_ / YouTube URL..."
+                                  placeholder="Paste YouTube or SoundCloud URL..."
                                   className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded px-2 py-1 text-[11px] text-slate-200 placeholder-slate-600 focus:outline-none"
                                 />
                               </div>
@@ -986,27 +1156,42 @@ export function MarkdownImportModal({
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-slate-800 flex items-center justify-between gap-3 text-xs">
-          <span className="text-slate-500 text-[11px]">
-            Duplicate artists/albums across files merge into one canonical entry.
+          <span className="text-slate-400 text-xs">
+            {structuredRedirect
+              ? `Ready to ${structuredImportMode} ${structuredRedirect.format.toUpperCase()} document.`
+              : "Duplicate artists/albums across files merge into one canonical entry."}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold uppercase"
+              className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold"
             >
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={stagedPlaylists.length === 0 || importing}
-              onClick={handleCommitImport}
-              className="px-5 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
-            >
-              {importing
-                ? "Importing..."
-                : `Import ${stagedPlaylists.length} Playlist(s)`}
-            </button>
+            {structuredRedirect ? (
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => void handleImportStructuredRedirect()}
+                className="px-5 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-semibold border border-teal-400"
+              >
+                {importing
+                  ? "Importing..."
+                  : `Import ${structuredRedirect.format.toUpperCase()}`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={stagedPlaylists.length === 0 || importing}
+                onClick={handleCommitImport}
+                className="px-5 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-semibold border border-teal-400"
+              >
+                {importing
+                  ? "Importing..."
+                  : `Import ${stagedPlaylists.length} Playlist(s)`}
+              </button>
+            )}
           </div>
         </div>
       </div>

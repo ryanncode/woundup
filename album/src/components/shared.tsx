@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { Disc3 } from "lucide-react";
 import {
   sanitizeCoverUrl,
@@ -157,6 +157,136 @@ export function useEscapeKey(active: boolean, onEscape: () => void) {
   }, [active, onEscape]);
 }
 
+const FOCUSABLE_SELECTOR = [
+  'a[href]:not([tabindex="-1"])',
+  'button:not([disabled]):not([tabindex="-1"])',
+  'input:not([disabled]):not([type="hidden"]):not([tabindex="-1"])',
+  'select:not([disabled]):not([tabindex="-1"])',
+  'textarea:not([disabled]):not([tabindex="-1"])',
+  'summary:not([tabindex="-1"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+function getVisibleFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => {
+      if (el.hasAttribute("disabled")) return false;
+      if (el.getAttribute("aria-hidden") === "true") return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+      return el.offsetParent !== null || style.position === "fixed";
+    },
+  );
+}
+
+/**
+ * Shared WCAG 2.1 dialog focus trap:
+ * - Captures previously focused element and restores focus on close
+ * - Moves initial focus inside the dialog container
+ * - Traps Tab / Shift+Tab within visible focusable descendants
+ * - Closes on Escape
+ */
+export function useDialogFocusTrap(
+  active: boolean,
+  containerRef: RefObject<HTMLElement | null>,
+  onClose: () => void,
+) {
+  useEffect(() => {
+    if (!active) return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    const focusInitial = () => {
+      if (!container.contains(document.activeElement)) {
+        const autoEl = container.querySelector<HTMLElement>("[autofocus]");
+        const focusables = getVisibleFocusableElements(container);
+        const target = autoEl ?? focusables[0] ?? container;
+        target.focus({ preventScroll: true });
+      }
+    };
+
+    const raf = window.requestAnimationFrame(focusInitial);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+
+      const focusables = getVisibleFocusableElements(container);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        container.focus();
+        return;
+      }
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const activeEl = document.activeElement as HTMLElement | null;
+
+      if (e.shiftKey) {
+        if (!activeEl || !container.contains(activeEl) || activeEl === first) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (!activeEl || !container.contains(activeEl) || activeEl === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      if (previouslyFocused && previouslyFocused.isConnected) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+    };
+  }, [active, containerRef, onClose]);
+}
+
+/** Strips markdown headings/formatting and extracts clean lead prose for 1-line previews. */
+export function extractPlainTextPreview(raw: string): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const proseParts: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      if (proseParts.length > 0) break;
+      continue;
+    }
+    const cleaned = trimmed
+      .replace(/^>\s*/, "")
+      .replace(/^[-*]\s+/, "")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned) {
+      proseParts.push(cleaned);
+      if (proseParts.join(" ").length >= 180) break;
+    }
+  }
+  return proseParts.join(" ").trim();
+}
+
+export function formatPlayCount(count: number): string {
+  return `${count} ${count === 1 ? "play" : "plays"}`;
+}
+
 export function formatDuration(seconds?: number): string {
   if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return "--:--";
   const total = Math.floor(seconds);
@@ -179,19 +309,76 @@ export function formatRelativePlay(
   return `${daysSinceLastPlay}d ago`;
 }
 
+const SLEEVE_PALETTES = [
+  {
+    bg: "from-slate-900 via-teal-950/80 to-slate-950",
+    accent: "text-teal-400/75",
+    ring: "border-teal-500/20",
+  },
+  {
+    bg: "from-slate-900 via-indigo-950/80 to-slate-950",
+    accent: "text-indigo-300/75",
+    ring: "border-indigo-400/20",
+  },
+  {
+    bg: "from-slate-900 via-amber-950/70 to-slate-950",
+    accent: "text-amber-300/75",
+    ring: "border-amber-400/20",
+  },
+  {
+    bg: "from-slate-900 via-rose-950/70 to-slate-950",
+    accent: "text-rose-300/75",
+    ring: "border-rose-400/20",
+  },
+  {
+    bg: "from-slate-900 via-emerald-950/75 to-slate-950",
+    accent: "text-emerald-300/75",
+    ring: "border-emerald-400/20",
+  },
+  {
+    bg: "from-slate-900 via-sky-950/75 to-slate-950",
+    accent: "text-sky-300/75",
+    ring: "border-sky-400/20",
+  },
+  {
+    bg: "from-slate-900 via-purple-950/75 to-slate-950",
+    accent: "text-purple-300/75",
+    ring: "border-purple-400/20",
+  },
+];
+
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+const YOUTUBE_LETTERBOX_THUMB_RE =
+  /^https:\/\/(?:i\d?\.ytimg\.com|img\.youtube\.com)\/vi\/[^/]+\/(?:hq|sd)?default\.jpg(?:$|\?)/i;
+
 export function AlbumArtwork({
   coverUrl,
   title,
   artist,
+  year,
+  size = "card",
   className = "w-full aspect-square",
 }: {
   coverUrl?: string;
   title: string;
   artist: string;
+  year?: number;
+  size?: "thumb" | "card";
   className?: string;
 }) {
   const [failed, setFailed] = useState(false);
   const safeCoverUrl = sanitizeCoverUrl(coverUrl);
+  const needsLetterboxCrop = Boolean(
+    safeCoverUrl && YOUTUBE_LETTERBOX_THUMB_RE.test(safeCoverUrl),
+  );
 
   if (safeCoverUrl && !failed) {
     return (
@@ -205,23 +392,61 @@ export function AlbumArtwork({
           loading="lazy"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="w-full h-full object-cover"
+          className={`w-full h-full object-cover ${
+            needsLetterboxCrop ? "scale-[1.35]" : ""
+          }`}
         />
       </div>
     );
   }
 
+  const palette =
+    SLEEVE_PALETTES[
+      hashSeed(`${artist.toLowerCase()}::${title.toLowerCase()}`) %
+        SLEEVE_PALETTES.length
+    ];
   const initials =
     `${artist.slice(0, 1)}${title.slice(0, 1)}`.toUpperCase() || "WU";
 
+  if (size === "thumb") {
+    return (
+      <div
+        className={`relative overflow-hidden bg-gradient-to-br ${palette.bg} border border-slate-800 flex items-center justify-center select-none ${className}`}
+      >
+        <span
+          className={`font-mono text-[11px] font-bold tracking-wider uppercase ${palette.accent}`}
+        >
+          {initials}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-950 to-teal-950/50 border border-slate-800 flex flex-col items-center justify-center p-2 text-center select-none ${className}`}
+      className={`relative overflow-hidden bg-gradient-to-br ${palette.bg} border border-slate-800 flex flex-col justify-between p-3 select-none ${className}`}
     >
-      <Disc3 className="text-teal-500/60 mb-1.5" size={26} />
-      <span className="text-[11px] font-bold tracking-widest text-slate-400 uppercase">
-        {initials}
-      </span>
+      <div
+        aria-hidden="true"
+        className={`absolute -right-5 -bottom-5 w-24 h-24 rounded-full border-4 ${palette.ring} opacity-50 flex items-center justify-center pointer-events-none`}
+      >
+        <Disc3 className={palette.accent} size={40} />
+      </div>
+      <div className="relative z-10 flex items-center justify-between gap-1">
+        <span className="text-[11px] font-sans font-semibold text-slate-300/90 truncate">
+          {artist}
+        </span>
+        {year && (
+          <span className="text-[11px] font-mono tabular-nums text-slate-400/80 shrink-0">
+            {year}
+          </span>
+        )}
+      </div>
+      <div className="relative z-10 mt-auto pt-4">
+        <div className="text-sm font-sans font-bold text-slate-100 leading-snug line-clamp-3">
+          {title}
+        </div>
+      </div>
     </div>
   );
 }

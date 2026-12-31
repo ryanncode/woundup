@@ -168,16 +168,15 @@ export function HistoryView({
   }
 
   return (
-    <div className="space-y-5 font-mono">
-      <div className="bg-slate-900/95 border border-slate-800 rounded p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-5 font-sans">
+      <div className="bg-slate-900/95 border border-slate-800 rounded p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-black text-slate-100 uppercase tracking-tight flex items-center gap-2">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
             <History size={22} className="text-teal-400" />
             Playback History
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Local-only listening sessions used for Rediscover &amp; resume
-            timestamps.
+            Local-only listening sessions for resume timestamps &amp; Rediscover (substantive 5m+ or completed listens).
           </p>
         </div>
 
@@ -250,14 +249,14 @@ export function HistoryView({
           </div>
         </div>
         <div className="bg-slate-900/90 border border-slate-800 rounded p-4">
-          <div className="text-[10px] text-slate-400 uppercase">
+          <div className="text-[11px] font-medium text-slate-400">
             90d Coverage
           </div>
-          <div className="text-2xl font-black text-teal-300 mt-1">
+          <div className="text-2xl font-bold font-mono tabular-nums text-teal-300 mt-1">
             {summary.coverage90dPct}%
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
-            {summary.recent90dCount} / {summary.libraryCount} albums
+          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+            {summary.recent90dCount} / {summary.libraryCount} (all starts)
           </div>
         </div>
         <div className="bg-slate-900/90 border border-slate-800 rounded p-4">

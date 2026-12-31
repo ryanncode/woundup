@@ -361,25 +361,81 @@ describe("playback session switching & playbackNonce", () => {
     expect(useAlbumStore.getState().shuffleCycles[pl.id]).toBeUndefined();
   });
 
-  it("does not populate rotationQueue when clicking Play on a single album in a playlist", () => {
-    // Start with a populated queue first
-    useAlbumStore.getState().startPlaylistRotation("pl_2");
-    expect(useAlbumStore.getState().rotationQueue).toEqual([alb2.id, alb3.id]);
-
-    // Clicking Play on a single album plays just that album with an empty queue
+  it("plays from the clicked album within the playlist rotation queue when clicking Play on a row", () => {
+    // Clicking Play on alb3 inside pl_2 queues pl_2 starting at alb3
     useAlbumStore
       .getState()
-      .playAlbumFromContext(alb3.id, "pl_2", [alb2.id, alb3.id]);
+      .playAlbumFromContext(alb3.id, "pl_2", [alb2.id, alb3.id], "Playlist Two");
     let state = useAlbumStore.getState();
     expect(state.currentAlbumId).toBe(alb3.id);
     expect(state.rotationPlaylistId).toBe("pl_2");
-    expect(state.rotationQueue).toEqual([]);
-    expect(state.sessionBlock).toBeNull();
-
-    // Queue Next still works cleanly from single-album playback
-    useAlbumStore.getState().queueAlbumNext(alb2.id);
-    state = useAlbumStore.getState();
     expect(state.rotationQueue).toEqual([alb3.id, alb2.id]);
+    expect(state.rotationScopeLabel).toBe("Playlist Two");
+
+    // Queue Next inserts cleanly right after the current album
+    useAlbumStore.getState().queueAlbumNext(alb1.id);
+    state = useAlbumStore.getState();
+    expect(state.rotationQueue).toEqual([alb3.id, alb1.id, alb2.id]);
+
+    // Playing an album standalone without playlist/subset creates a 1-item queue
+    useAlbumStore.getState().playAlbumFromContext(alb1.id, null);
+    state = useAlbumStore.getState();
+    expect(state.currentAlbumId).toBe(alb1.id);
+    expect(state.rotationQueue).toEqual([alb1.id]);
+    expect(state.sessionBlock).toBeNull();
+  });
+
+  it("triggers session-end alert and unplayed shuffle rollover when clicking Played & Next on the last album of a 1.5h Shuffle session", async () => {
+    const six = [1, 2, 3, 4, 5, 6].map((n) => ({
+      ...makeAlbum(`yt:OLAK5uy_shuf000${n}`, `Shuffle Album ${n}`),
+      artist: `Artist ${n}`,
+    }));
+    const pl: GenrePlaylist = {
+      ...makePlaylist("pl_shuf_sess", "Dance", six.map((a) => a.id)),
+      rotationMode: "shuffle",
+    };
+
+    useAlbumStore.setState({
+      hydrated: true,
+      albums: six,
+      playlists: [pl],
+      history: [],
+      shuffleCycles: {},
+      settings: {
+        ...DEFAULT_ALBUM_SETTINGS,
+        sessionDurationMinutes: 90, // 2 x 45m albums
+        autoAdvanceOnAlbumEnd: true,
+      },
+      rotationQueue: [],
+      rotationPlaylistId: null,
+      sessionBlock: null,
+      sessionEndAlert: null,
+      currentAlbumId: null,
+      activeSessionEventId: null,
+      rapidEndStreak: 0,
+    });
+
+    useAlbumStore.getState().startPlaylistRotation(pl.id, undefined, pl.albumIds, pl.name);
+    let state = useAlbumStore.getState();
+    const blockIds = [...state.rotationQueue];
+    expect(blockIds).toHaveLength(2);
+    expect(state.sessionBlock?.phase).toBe("active");
+
+    // Mark Album 1 of 2 Played & Next -> advances to Album 2 of 2 without ending session yet
+    await useAlbumStore.getState().stepRotation("next", true);
+    state = useAlbumStore.getState();
+    expect(state.currentAlbumId).toBe(blockIds[1]);
+    expect(state.sessionEndAlert).toBeNull();
+    expect(state.sessionBlock?.phase).toBe("active");
+
+    // Mark Album 2 of 2 Played & Next -> fires session-end alert and rolls over outside completed block
+    await useAlbumStore.getState().stepRotation("next", true);
+    state = useAlbumStore.getState();
+    expect(state.sessionBlock?.phase).toBe("ended-shuffle");
+    expect(state.sessionEndAlert).toContain("1.5h block");
+    expect(state.sessionEndAlert).toContain("Dance");
+    expect(state.rotationQueue).toHaveLength(6);
+    expect(blockIds).not.toContain(state.currentAlbumId);
   });
 
   it("reorders, moves up/down, selects, and removes items in the playback queue", () => {

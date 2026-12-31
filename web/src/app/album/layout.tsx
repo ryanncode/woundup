@@ -36,6 +36,6 @@ export default function AlbumLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <div className="pt-16 min-h-dvh flex flex-col">{children}</div>
+    <div className="min-h-dvh flex flex-col">{children}</div>
   );
 }

@@ -1,9 +1,14 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { Check, Library, Plus, X } from "lucide-react";
 import { buildDefaultLibrary } from "../data/defaultLibrary";
-import { SEASON_LABELS, TIME_SLOT_LABELS } from "./shared";
+import {
+  SEASON_LABELS,
+  TIME_SLOT_LABELS,
+  extractPlainTextPreview,
+  useDialogFocusTrap,
+} from "./shared";
 
 interface DefaultPlaylistsModalProps {
   open: boolean;
@@ -19,29 +24,25 @@ export function DefaultPlaylistsModal({
   onClose,
 }: DefaultPlaylistsModalProps) {
   const defaultCatalog = useMemo(() => buildDefaultLibrary(), []);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4 font-sans"
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="default-playlists-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-2xl font-mono text-slate-200"
+        className="w-full max-w-2xl max-h-[85vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-2xl text-slate-200 focus:outline-none"
       >
         <div className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -110,7 +111,7 @@ export function DefaultPlaylistsModal({
 
                     {pl.description && (
                       <p className="text-xs font-sans text-slate-400 leading-relaxed line-clamp-2">
-                        {pl.description}
+                        {extractPlainTextPreview(pl.description)}
                       </p>
                     )}
 

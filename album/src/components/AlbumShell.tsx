@@ -1,15 +1,19 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
+  Check,
+  Disc3,
   Download,
   FileText,
   FolderSync,
-  HardDrive,
+  HelpCircle,
   Menu,
   PanelLeftOpen,
   RefreshCw,
+  Settings,
   Timer,
   WifiOff,
   X,
@@ -24,6 +28,7 @@ import { DataSyncModal, type SyncModalTab } from "./DataSyncModal";
 import { HistoryView } from "./HistoryView";
 import { MarkdownImportModal } from "./MarkdownImportModal";
 import { PlayerDock } from "./PlayerDock";
+import { PlaylistHelpModal } from "./PlaylistHelpModal";
 import { PlaylistModal } from "./PlaylistModal";
 import { PlaylistSidebar } from "./PlaylistSidebar";
 import { PlaylistView } from "./PlaylistView";
@@ -34,6 +39,7 @@ interface AlbumShellProps {
   onPromptInstall?: () => void;
   swUpdateReady?: boolean;
   onReloadForSwUpdate?: () => void;
+  wakeLockActive?: boolean;
 }
 
 export function AlbumShell({
@@ -41,6 +47,7 @@ export function AlbumShell({
   onPromptInstall,
   swUpdateReady,
   onReloadForSwUpdate,
+  wakeLockActive = false,
 }: AlbumShellProps) {
   const store = useAlbumStore();
 
@@ -54,12 +61,35 @@ export function AlbumShell({
   const [playlistModalConfirmDelete, setPlaylistModalConfirmDelete] =
     useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
-  const [syncInitialTab, setSyncInitialTab] = useState<SyncModalTab>("disk");
+  const [syncInitialTab, setSyncInitialTab] =
+    useState<SyncModalTab>("settings");
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [currentPlayingTrack, setCurrentPlayingTrack] = useState<{
     url: string;
     label?: string;
   } | null>(null);
   const [markdownModalOpen, setMarkdownModalOpen] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  function showToast(message: string) {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }
 
   const statsMap = useMemo(
     () =>
@@ -139,6 +169,36 @@ export function AlbumShell({
     setSyncModalOpen(true);
   }
 
+  const hasAnySyncAlert =
+    store.diskModifiedExternally ||
+    store.localHelperModifiedExternally ||
+    store.githubModifiedExternally ||
+    store.diskNeedsReconnect;
+  const hasAnySyncEnabled = Boolean(
+    store.syncMeta.linkedFileName ||
+      store.remoteSync.localHelper?.enabled ||
+      store.remoteSync.github?.enabled,
+  );
+
+  function handleQueueNext(albumId: string) {
+    const alb = store.albums.find((a) => a.id === albumId);
+    store.queueAlbumNext(albumId);
+    if (alb && isAlbumPlayable(alb)) {
+      showToast(`Queued next: ${alb.artist} — ${alb.title}`);
+    }
+  }
+
+  function handleMarkAlbumPlayed(
+    albumId: string,
+    playlistId?: string | null,
+  ) {
+    const alb = store.albums.find((a) => a.id === albumId);
+    void store.markAlbumPlayed(albumId, playlistId);
+    if (alb) {
+      showToast(`Marked played: ${alb.title}`);
+    }
+  }
+
   if (!store.hydrated) {
     return (
       <div className="flex-1 flex items-center justify-center text-slate-300 font-mono text-xs uppercase tracking-widest py-24">
@@ -148,169 +208,208 @@ export function AlbumShell({
   }
 
   return (
-    <div className="flex-1 flex text-slate-100">
-      <PlaylistSidebar
-        playlists={store.playlists}
-        albums={store.albums}
-        savedQueries={store.savedQueries}
-        totalAlbumsCount={store.albums.length}
-        dustyAlbumsCount={dustyCount}
-        historyCount={store.history.length}
-        activeView={store.activeView}
-        selectedPlaylistId={store.selectedPlaylistId}
-        mobileOpen={mobileSidebarOpen}
-        collapsed={store.settings.sidebarCollapsed}
-        width={store.settings.sidebarWidth}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
-        onToggleCollapse={() =>
-          void store.updateSettings({
-            sidebarCollapsed: !store.settings.sidebarCollapsed,
-          })
-        }
-        onResizeWidth={(sidebarWidth) =>
-          void store.updateSettings({ sidebarWidth })
-        }
-        onSelectView={store.setActiveView}
-        onQuickPlayPlaylist={(plId) => store.startPlaylistRotation(plId)}
-        onApplySavedQuery={store.applySavedTagQuery}
-        onDeleteSavedQuery={store.deleteSavedTagQuery}
-        onOpenNewPlaylist={openNewPlaylist}
-        onOpenQuickAdd={openNewAlbum}
-        onAddDefaultPlaylist={(plId) => void store.addDefaultPlaylist(plId)}
-        onReorderPlaylists={(orderedIds) =>
-          void store.reorderPlaylists(orderedIds)
-        }
-        installPromptAvailable={installPromptAvailable}
-        onPromptInstall={onPromptInstall}
-      />
+    <div className="flex-1 flex flex-col text-slate-100 font-sans">
+      {/* Unified 48px PWA Header (replaces marketing site Navbar on /album) */}
+      <header className="sticky top-0 z-30 h-12 bg-slate-950/95 backdrop-blur border-b border-slate-800 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(true)}
+            className="lg:hidden min-w-9 min-h-9 inline-flex items-center justify-center rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
+            aria-label="Open menu"
+          >
+            <Menu size={17} />
+          </button>
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Utility Bar (clears fixed 64px site Navbar) */}
-        <header className="sticky top-16 z-20 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3 font-mono">
-          <div className="flex items-center gap-2 min-w-0">
+          {store.settings.sidebarCollapsed && (
             <button
               type="button"
-              onClick={() => setMobileSidebarOpen(true)}
-              className="lg:hidden p-1.5 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
-              aria-label="Open menu"
+              onClick={() =>
+                void store.updateSettings({
+                  sidebarCollapsed: false,
+                })
+              }
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 hover:text-white"
+              title="Show sidebar"
+              aria-label="Show sidebar"
             >
-              <Menu size={16} />
+              <PanelLeftOpen size={15} />
+              <span className="font-semibold">Sidebar</span>
             </button>
+          )}
 
-            {store.settings.sidebarCollapsed && (
-              <button
-                type="button"
-                onClick={() =>
-                  void store.updateSettings({
-                    sidebarCollapsed: false,
-                  })
-                }
-                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 hover:text-white"
-                title="Show sidebar"
-                aria-label="Show sidebar"
-              >
-                <PanelLeftOpen size={15} />
-                <span className="uppercase font-bold">Sidebar</span>
-              </button>
-            )}
-
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 truncate">
-              {store.activeView === "playlist" && selectedPlaylist
-                ? selectedPlaylist.name
-                : store.activeView === "dusty"
-                  ? "Rediscover"
-                  : store.activeView === "history"
-                    ? "Playback History"
-                    : "All Albums"}
+          <a
+            href="/"
+            title="Back to Wound Up Here"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded hover:bg-slate-900 text-slate-300 hover:text-white transition-colors shrink-0"
+          >
+            <ArrowLeft size={14} className="text-slate-400" />
+            <span className="w-6 h-6 rounded bg-teal-700 border border-teal-500/80 flex items-center justify-center shrink-0">
+              <Disc3 size={13} className="text-white" />
             </span>
-          </div>
+            <span className="hidden sm:inline font-bold text-xs tracking-wide text-slate-100 whitespace-nowrap">
+              Wound Up
+            </span>
+          </a>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {swUpdateReady && onReloadForSwUpdate && (
-              <button
-                type="button"
-                onClick={onReloadForSwUpdate}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-teal-950 border border-teal-500 text-[11px] text-teal-300 font-bold uppercase"
-              >
-                <RefreshCw size={12} />
-                Update App
-              </button>
-            )}
+          <span
+            aria-hidden="true"
+            className="hidden sm:inline text-slate-700 select-none"
+          >
+            /
+          </span>
 
-            {installPromptAvailable && onPromptInstall && (
-              <button
-                type="button"
-                onClick={onPromptInstall}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-teal-500/60 text-[11px] text-teal-300 font-bold uppercase"
-              >
-                <Download size={12} />
-                Install PWA
-              </button>
-            )}
+          <span className="text-xs sm:text-sm font-semibold text-slate-200 truncate">
+            {store.activeView === "playlist" && selectedPlaylist
+              ? selectedPlaylist.name
+              : store.activeView === "dusty"
+                ? "Rediscover"
+                : store.activeView === "history"
+                  ? "Playback History"
+                  : "All Albums"}
+          </span>
+        </div>
 
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {swUpdateReady && onReloadForSwUpdate && (
             <button
               type="button"
-              onClick={() => setMarkdownModalOpen(true)}
-              aria-label="Import playlists (.md, .yaml, .json)"
-              title="Import playlists (.md, .yaml, .json)"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-teal-300 font-bold uppercase"
+              onClick={onReloadForSwUpdate}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-teal-950 border border-teal-500 text-xs text-teal-300 font-semibold"
             >
-              <FileText size={12} />
-              <span className="hidden sm:inline">Import</span>
+              <RefreshCw size={12} />
+              Update
             </button>
+          )}
 
+          {installPromptAvailable && onPromptInstall && (
             <button
               type="button"
-              onClick={() => openSyncModal("disk")}
-              aria-label={
-                store.syncMeta.linkedFileName
-                  ? `Data, sync and settings (linked: ${store.syncMeta.linkedFileName})`
-                  : "Data, sync and settings"
-              }
-              title={
-                store.syncMeta.linkedFileName
-                  ? `Linked: ${store.syncMeta.linkedFileName}`
-                  : "Local data, sync & settings"
-              }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
-                store.diskModifiedExternally || store.diskNeedsReconnect
-                  ? "bg-amber-950/60 hover:bg-amber-900/60 border-amber-600/80 text-amber-200"
-                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
-              }`}
+              onClick={onPromptInstall}
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-teal-500/60 text-xs text-teal-300 font-semibold"
             >
-              {store.diskModifiedExternally ? (
-                <AlertTriangle size={12} className="text-amber-400 shrink-0" />
-              ) : store.syncMeta.linkedFileName ? (
-                <FolderSync size={12} className="text-teal-400 shrink-0" />
-              ) : (
-                <HardDrive size={12} className="text-slate-400 shrink-0" />
-              )}
-              <span className="hidden sm:inline max-w-44 truncate">
-                {store.diskModifiedExternally
-                  ? "Disk File Updated!"
-                  : store.diskNeedsReconnect
-                    ? "Reconnect File"
-                    : store.syncMeta.linkedFileName
-                      ? store.syncMeta.linkedFileName
-                      : "Data, Sync & Settings"}
-              </span>
-              <span className="sm:hidden text-[10px] text-slate-200">
-                {store.syncMeta.linkedFileName ||
-                store.remoteSync.localHelper?.enabled ||
-                store.remoteSync.github?.enabled
-                  ? "Sync"
-                  : "Settings"}
-              </span>
-              <span className="hidden sm:inline text-[9px] text-teal-400">
-                {store.syncMeta.linkedFileName ||
-                store.remoteSync.localHelper?.enabled ||
-                store.remoteSync.github?.enabled
-                  ? "Sync"
-                  : "Local"}
-              </span>
+              <Download size={13} />
+              Install App
             </button>
-          </div>
-        </header>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setHelpModalOpen(true)}
+            aria-label="Open Playlist Building Guide"
+            title="Playlist Building Guide & Import Schema"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 hover:text-teal-300 font-medium transition-colors"
+          >
+            <HelpCircle size={14} />
+            <span className="hidden md:inline">Guide</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMarkdownModalOpen(true)}
+            aria-label="Import playlists (.md, .yaml, .json)"
+            title="Import playlists (.md, .yaml, .json)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-teal-300 font-semibold transition-colors"
+          >
+            <FileText size={13} />
+            <span className="hidden sm:inline">Import</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              openSyncModal(hasAnySyncAlert ? "disk" : "settings")
+            }
+            aria-label={
+              store.syncMeta.linkedFileName
+                ? `Settings and sync (linked: ${store.syncMeta.linkedFileName})`
+                : "Settings and sync"
+            }
+            title={
+              store.syncMeta.linkedFileName
+                ? `Linked: ${store.syncMeta.linkedFileName}`
+                : "Settings, skip tracks, & sync"
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs font-semibold transition-colors ${
+              hasAnySyncAlert
+                ? "bg-amber-950/60 hover:bg-amber-900/60 border-amber-600/80 text-amber-200"
+                : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+            }`}
+          >
+            {store.diskModifiedExternally ||
+            store.localHelperModifiedExternally ||
+            store.githubModifiedExternally ? (
+              <AlertTriangle size={13} className="text-amber-400 shrink-0" />
+            ) : hasAnySyncEnabled ? (
+              <FolderSync size={13} className="text-teal-400 shrink-0" />
+            ) : (
+              <Settings size={13} className="text-slate-400 shrink-0" />
+            )}
+            <span className="hidden sm:inline max-w-44 truncate">
+              {store.diskModifiedExternally ||
+              store.localHelperModifiedExternally ||
+              store.githubModifiedExternally
+                ? "Sync Update!"
+                : store.diskNeedsReconnect
+                  ? "Reconnect File"
+                  : store.syncMeta.linkedFileName
+                    ? store.syncMeta.linkedFileName
+                    : "Settings"}
+            </span>
+            <span className="sm:hidden text-xs text-slate-200">
+              {hasAnySyncAlert ? "Sync" : "Settings"}
+            </span>
+            {hasAnySyncEnabled && !hasAnySyncAlert && (
+              <span className="hidden sm:inline font-mono text-[11px] text-teal-400">
+                Sync
+              </span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      <div className="flex-1 flex min-w-0">
+        <PlaylistSidebar
+          playlists={store.playlists}
+          albums={store.albums}
+          savedQueries={store.savedQueries}
+          totalAlbumsCount={store.albums.length}
+          dustyAlbumsCount={dustyCount}
+          historyCount={store.history.length}
+          activeView={store.activeView}
+          selectedPlaylistId={store.selectedPlaylistId}
+          mobileOpen={mobileSidebarOpen}
+          collapsed={store.settings.sidebarCollapsed}
+          width={store.settings.sidebarWidth}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
+          onToggleCollapse={() =>
+            void store.updateSettings({
+              sidebarCollapsed: !store.settings.sidebarCollapsed,
+            })
+          }
+          onResizeWidth={(sidebarWidth) =>
+            void store.updateSettings({ sidebarWidth })
+          }
+          onSelectView={store.setActiveView}
+          onQuickPlayPlaylist={(plId) => store.startPlaylistRotation(plId)}
+          onApplySavedQuery={store.applySavedTagQuery}
+          onDeleteSavedQuery={store.deleteSavedTagQuery}
+          onOpenNewPlaylist={openNewPlaylist}
+          onOpenQuickAdd={openNewAlbum}
+          onOpenHelp={() => setHelpModalOpen(true)}
+          onAddDefaultPlaylist={(plId) => void store.addDefaultPlaylist(plId)}
+          onReorderPlaylists={(orderedIds) =>
+            void store.reorderPlaylists(orderedIds)
+          }
+          installPromptAvailable={installPromptAvailable}
+          onPromptInstall={onPromptInstall}
+        />
+
+        <div
+          className={`flex-1 min-w-0 flex flex-col ${
+            currentAlbum ? "pb-20" : ""
+          }`}
+        >
 
         {/* Sync Notices / External Disk Alerts */}
         {(!store.isOnline ||
@@ -473,17 +572,8 @@ export function AlbumShell({
         <PlayerDock
           currentAlbum={currentAlbum}
           activePlaylist={activeRotationPlaylist}
-          selectedPlaylist={
-            store.activeView === "playlist" ? selectedPlaylist : null
-          }
-          hasPlayableInContext={
-            store.activeView === "playlist" && selectedPlaylist
-              ? selectedPlaylist.albumIds.some((id) => {
-                  const alb = store.albums.find((a) => a.id === id);
-                  return alb ? isAlbumPlayable(alb) : false;
-                })
-              : store.albums.some(isAlbumPlayable)
-          }
+          rotationScopeLabel={store.rotationScopeLabel}
+          wakeLockActive={wakeLockActive}
           rotationQueue={store.rotationQueue}
           sessionBlock={store.sessionBlock}
           albums={store.albums}
@@ -509,21 +599,10 @@ export function AlbumShell({
           onMoveQueueAlbum={store.moveRotationQueueAlbum}
           onRemoveFromQueue={store.removeFromRotationQueue}
           onCurrentTrackChange={setCurrentPlayingTrack}
-          onQuickStartContext={
-            store.activeView === "history"
-              ? () => {
-                  store.startCustomRotation(
-                    store.albums.map((a) => a.id),
-                    undefined,
-                    "shuffle",
-                  );
-                }
-              : undefined
-          }
         />
 
         {/* Main Workspace (Playlists / Albums / History underneath player) */}
-        <div className="flex-1 p-4 sm:p-6">
+        <div className="flex-1 p-3 sm:p-5">
           {store.activeView === "history" ? (
             <HistoryView
               history={store.history}
@@ -583,8 +662,8 @@ export function AlbumShell({
                 store.startCustomRotation(albumIds, undefined, mode, poolLabel)
               }
               onPlayAlbum={store.playAlbumFromContext}
-              onQueueNext={store.queueAlbumNext}
-              onMarkAlbumPlayed={store.markAlbumPlayed}
+              onQueueNext={handleQueueNext}
+              onMarkAlbumPlayed={handleMarkAlbumPlayed}
               onEditAlbum={openEditAlbum}
               onLinkYouTubeUrl={store.linkAlbumToYouTubeUrl}
               onSetPlaylistAlbumTier={(plId, albId, tier) =>
@@ -629,7 +708,25 @@ export function AlbumShell({
         </div>
       </div>
 
+      {/* Lightweight Action Toast (Queue Next / Mark Played feedback when scrolled down) */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed right-4 z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-slate-900/95 border border-teal-500/70 shadow-xl text-xs text-teal-100 backdrop-blur max-w-xs sm:max-w-sm ${
+            currentAlbum ? "bottom-20" : "bottom-4"
+          }`}
+        >
+          <Check size={14} className="text-teal-400 shrink-0" />
+          <span className="truncate">{toastMessage}</span>
+        </div>
+      )}
+
       {/* Modals */}
+      <PlaylistHelpModal
+        open={helpModalOpen}
+        onClose={() => setHelpModalOpen(false)}
+      />
       {quickAddOpen && (
         <QuickAddModal
           key={editingAlbum?.id ?? "new-album"}
@@ -781,6 +878,7 @@ export function AlbumShell({
           onClearLibrary={store.clearLibrary}
         />
       )}
+      </div>
     </div>
   );
 }

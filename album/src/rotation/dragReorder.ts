@@ -38,7 +38,7 @@ export function stepLiveReorder(
     const prevRect = rectsById.get(prevId);
     if (!prevRect) break;
     const threshold = Math.min(prevRect.height * 0.5, dragRect.height * 0.85);
-    if (clientY < prevRect.top + threshold) {
+    if (clientY <= prevRect.top + threshold) {
       const mut = ensureMutable();
       [mut[idx - 1], mut[idx]] = [mut[idx], mut[idx - 1]];
       idx -= 1;
@@ -54,7 +54,7 @@ export function stepLiveReorder(
       const nextRect = rectsById.get(nextId);
       if (!nextRect) break;
       const threshold = Math.min(nextRect.height * 0.5, dragRect.height * 0.85);
-      if (clientY > nextRect.bottom - threshold) {
+      if (clientY >= nextRect.bottom - threshold) {
         const mut = ensureMutable();
         [mut[idx], mut[idx + 1]] = [mut[idx + 1], mut[idx]];
         idx += 1;

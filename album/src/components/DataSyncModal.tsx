@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -51,7 +51,7 @@ import type {
   PlaybackEvent,
   SavedTagQuery,
 } from "../types/schema";
-import { useEscapeKey } from "./shared";
+import { useDialogFocusTrap } from "./shared";
 
 export type SyncModalTab =
   | "disk"
@@ -122,7 +122,7 @@ interface DataSyncModalProps {
 
 export function DataSyncModal({
   open,
-  initialTab = "disk",
+  initialTab = "settings",
   albums,
   playlists,
   savedQueries,
@@ -201,8 +201,11 @@ export function DataSyncModal({
   const [dustyDraft, setDustyDraft] = useState(
     String(settings.dustyThresholdDays),
   );
+  const [toggleSavedFlash, setToggleSavedFlash] = useState(false);
   const [confirmClean, setConfirmClean] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const orphanedAlbums = getOrphanedAlbums(albums, playlists);
   const skippedTrackUrls = settings.skippedTrackUrls ?? [];
   const localHelper = remoteSync.localHelper;
@@ -210,11 +213,19 @@ export function DataSyncModal({
   const localHelperCmd =
     "node tools/local-sync-helper.mjs --file ~/Sync/woundup-albums.yaml";
 
-  useEscapeKey(open, onClose);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   if (!open) return null;
 
   const fsSupported = isFileSystemAccessSupported();
+  const isCoarseMobile =
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(max-width: 639px)").matches);
+
+  function flashToggleSaved() {
+    setToggleSavedFlash(true);
+    window.setTimeout(() => setToggleSavedFlash(false), 1600);
+  }
 
   async function runAction(fn: () => Promise<void>) {
     setErrorMsg(null);
@@ -370,7 +381,10 @@ export function DataSyncModal({
 
   const tabBtn = (id: SyncModalTab, label: string) => (
     <button
+      key={id}
       type="button"
+      role="tab"
+      aria-selected={tab === id}
       onClick={() => {
         setTab(id);
         setErrorMsg(null);
@@ -379,7 +393,7 @@ export function DataSyncModal({
         setConfirmClearAll(false);
         setConfirmClearSkips(false);
       }}
-      className={`px-3 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
+      className={`px-3 py-2 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors ${
         tab === id
           ? "border-teal-500 text-teal-300"
           : "border-transparent text-slate-400 hover:text-white"
@@ -389,85 +403,14 @@ export function DataSyncModal({
     </button>
   );
 
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="data-sync-modal-title"
-      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono"
-    >
-      <div className="w-full max-w-2xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
-        <div className="px-5 pt-4 border-b border-slate-800">
-          <div className="flex items-center justify-between mb-3">
-            <h2
-              id="data-sync-modal-title"
-              className="text-base font-black uppercase tracking-wider text-slate-100"
-            >
-              Local Data, Sync &amp; Settings
-            </h2>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="p-1 text-slate-400 hover:text-white"
-            >
-              <X size={18} />
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {tabBtn("disk", "Sync")}
-            {tabBtn("import", "Import YAML/JSON")}
-            {tabBtn("export", "Export & AI Context")}
-            {tabBtn("settings", "Settings")}
-            {tabBtn(
-              "skip-tracks",
-              skippedTrackUrls.length > 0
-                ? `Skip Tracks (${skippedTrackUrls.length})`
-                : "Skip Tracks",
-            )}
-          </div>
-        </div>
-
-        <div className="p-5 overflow-y-auto space-y-4 text-xs">
-          {statusMsg && (
-            <div className="px-3 py-2 rounded bg-teal-950/60 border border-teal-700 text-teal-200">
-              {statusMsg}
-            </div>
-          )}
-          {errorMsg && (
-            <div className="px-3 py-2 rounded bg-rose-950/60 border border-rose-700 text-rose-200">
-              {errorMsg}
-            </div>
-          )}
-
-          {tab === "disk" && (
-            <div className="space-y-4">
-              <p className="text-slate-400 leading-relaxed">
-                Your library always lives offline in browser IndexedDB. Connect
-                any of the sync backends below to share a real{" "}
-                <code className="text-teal-400">.yaml</code> or{" "}
-                <code className="text-teal-400">.json</code> file across
-                browsers, devices, Syncthing, or your IDE.
-              </p>
-
-              {/* Option 1: Local Sync Helper (127.0.0.1 — Firefox / Safari / Chrome + Syncthing / IDE) */}
-              <div className="p-4 rounded bg-slate-950 border border-slate-700 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-slate-100 font-bold uppercase">
-                    <Server size={15} className="text-teal-400 shrink-0" />
-                    <span>Option 1 · Local Helper Sync (127.0.0.1)</span>
-                  </div>
-                  <span className="text-[10px] text-teal-400 uppercase font-bold">
-                    Firefox / Safari / Chrome · Syncthing
-                  </span>
-                </div>
-
-                {localHelper?.enabled ? (
+  // Platform-aware Sync cards: active connected backends first; otherwise recommend the best option for this browser/device
+  const renderLocalHelperCard = () => {
+    const inner = localHelper?.enabled ? (
                   <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="text-slate-300">
                         Connected to{" "}
-                        <code className="text-teal-300">{localHelper.url}</code>
+                        <code className="font-mono text-teal-300">{localHelper.url}</code>
                         {localHelper.fileName ? (
                           <>
                             {" "}
@@ -479,7 +422,7 @@ export function DataSyncModal({
                         ) : null}
                       </span>
                       {localHelper.lastSyncedAt && (
-                        <span className="text-[10px] text-slate-500">
+                        <span className="font-mono text-[11px] text-slate-500">
                           Synced{" "}
                           {new Date(
                             localHelper.lastSyncedAt,
@@ -508,7 +451,7 @@ export function DataSyncModal({
                               );
                             })
                           }
-                          className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase shrink-0"
+                          className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold shrink-0"
                         >
                           Pull Changes
                         </button>
@@ -548,7 +491,7 @@ export function DataSyncModal({
                             );
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold border border-teal-400"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold border border-teal-400"
                       >
                         Push Now
                       </button>
@@ -563,8 +506,13 @@ export function DataSyncModal({
                       </button>
                     </div>
 
-                    <label className="flex items-center gap-2 pt-2 border-t border-slate-800 text-slate-300 cursor-pointer">
+                    <label
+                      htmlFor="sync-helper-autosync-connected"
+                      className="flex items-center gap-2 pt-2 border-t border-slate-800 text-slate-300 cursor-pointer"
+                    >
                       <input
+                        id="sync-helper-autosync-connected"
+                        name="localHelperAutoSync"
                         type="checkbox"
                         checked={localHelper.autoSync}
                         onChange={(e) =>
@@ -598,12 +546,12 @@ export function DataSyncModal({
                     }}
                     className="space-y-3"
                   >
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Run the zero-dependency Node helper on your machine so
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      Run the zero-dependency Node helper on your desktop so
                       Firefox, Safari, or Chrome can atomically read/write a
                       real YAML/JSON file (ideal for Syncthing or IDE editing).
                     </p>
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-[11px] text-teal-300">
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px] text-teal-300">
                       <code className="truncate">{localHelperCmd}</code>
                       <button
                         type="button"
@@ -615,7 +563,7 @@ export function DataSyncModal({
                               setTimeout(() => setCopiedHelperCmd(false), 1800);
                             });
                         }}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold uppercase shrink-0"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-sans font-semibold shrink-0"
                       >
                         {copiedHelperCmd ? (
                           <Check size={11} />
@@ -627,33 +575,49 @@ export function DataSyncModal({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        <label
+                          htmlFor="sync-helper-url"
+                          className="block text-[11px] font-medium text-slate-300 mb-1"
+                        >
                           Helper URL (loopback only)
                         </label>
                         <input
+                          id="sync-helper-url"
+                          name="helperUrl"
                           type="text"
                           value={helperUrlDraft}
                           onChange={(e) => setHelperUrlDraft(e.target.value)}
                           placeholder="http://127.0.0.1:47821"
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 focus:outline-none"
+                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:outline-none"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        <label
+                          htmlFor="sync-helper-token"
+                          className="block text-[11px] font-medium text-slate-300 mb-1"
+                        >
                           Sync Token
                         </label>
                         <input
+                          id="sync-helper-token"
+                          name="helperToken"
                           type="password"
+                          autoComplete="off"
                           value={helperTokenDraft}
                           onChange={(e) => setHelperTokenDraft(e.target.value)}
                           placeholder="Paste token from terminal"
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 focus:outline-none"
+                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:outline-none"
                         />
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                      <label
+                        htmlFor="sync-helper-autosync"
+                        className="flex items-center gap-2 text-slate-300 cursor-pointer"
+                      >
                         <input
+                          id="sync-helper-autosync"
+                          name="helperAutoSync"
                           type="checkbox"
                           checked={helperAutoSyncDraft}
                           onChange={(e) =>
@@ -670,431 +634,608 @@ export function DataSyncModal({
                           !helperUrlDraft.trim() ||
                           !helperTokenDraft.trim()
                         }
-                        className="px-3.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                        className="px-3.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-semibold border border-teal-400"
                       >
                         Connect Local Helper
                       </button>
                     </div>
                   </form>
-                )}
-              </div>
+                );
 
-              {/* Option 2: Private GitHub Repo Sync (Desktop + Mobile Firefox / Safari / Chrome — No Helper App) */}
-              <div className="p-4 rounded bg-slate-950 border border-slate-700 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-slate-100 font-bold uppercase">
-                    <Cloud size={15} className="text-teal-400 shrink-0" />
-                    <span>Option 2 · Private GitHub Repo Sync</span>
-                  </div>
-                  <span className="text-[10px] text-teal-400 uppercase font-bold">
-                    Desktop + Mobile · No Helper App
-                  </span>
-                </div>
+    if (!localHelper?.enabled && (isCoarseMobile || fsSupported)) {
+      return (
+        <details
+          key="sync-local-helper"
+          className="p-4 rounded bg-slate-950 border border-slate-800 space-y-3"
+        >
+          <summary className="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 select-none">
+            <div className="flex items-center gap-2 text-slate-200 font-semibold">
+              <Server size={15} className="text-slate-400 shrink-0" />
+              <span>Advanced: Local Helper Daemon (127.0.0.1 / Syncthing)</span>
+            </div>
+            <span className="font-mono text-[11px] text-slate-400">
+              Desktop CLI · Expand
+            </span>
+          </summary>
+          <div className="pt-2">{inner}</div>
+        </details>
+      );
+    }
 
-                {githubSync?.enabled ? (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="text-slate-300">
-                        Linked to{" "}
-                        <code className="text-teal-300">
-                          {githubSync.owner}/{githubSync.repo}@
-                          {githubSync.branch}:{githubSync.path}
-                        </code>
-                      </span>
-                      {githubSync.lastSyncedAt && (
-                        <span className="text-[10px] text-slate-500">
-                          Synced{" "}
-                          {new Date(
-                            githubSync.lastSyncedAt,
-                          ).toLocaleTimeString()}
-                        </span>
-                      )}
-                    </div>
+    return (
+      <div
+        key="sync-local-helper"
+        className="p-4 rounded bg-slate-950 border border-slate-700 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-slate-100 font-semibold">
+            <Server size={15} className="text-teal-400 shrink-0" />
+            <span>Local Helper Sync (127.0.0.1)</span>
+          </div>
+          <span className="font-mono text-[11px] text-teal-400">
+            Desktop Firefox / Safari · Syncthing
+          </span>
+        </div>
+        {inner}
+      </div>
+    );
+  };
 
-                    {githubModifiedExternally && (
-                      <div className="p-2.5 rounded bg-amber-950/60 border border-amber-600 flex flex-wrap items-center justify-between gap-2 text-amber-200">
-                        <span className="flex items-center gap-1.5">
-                          <AlertTriangle size={14} className="shrink-0" />
-                          Remote GitHub file was updated on another device.
-                        </span>
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() =>
-                            runAction(async () => {
-                              const summary = await onPullFromGitHub("merge");
-                              setStatusMsg(
-                                summary && summary.historyAdded > 0
-                                  ? `Pulled GitHub updates (+${summary.albumsAdded} albums, +${summary.historyAdded} history).`
-                                  : "Pulled external updates from GitHub.",
-                              );
-                            })
-                          }
-                          className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase shrink-0"
-                        >
-                          Pull Changes
-                        </button>
-                      </div>
-                    )}
+  const renderGitHubCard = () => (
+    <div
+      key="sync-github"
+      className="p-4 rounded bg-slate-950 border border-slate-700 space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-slate-100 font-semibold">
+          <Cloud size={15} className="text-teal-400 shrink-0" />
+          <span>Private GitHub Repo Sync</span>
+        </div>
+        <span className="font-mono text-[11px] text-teal-400">
+          {!fsSupported ? "Recommended · Desktop + Mobile" : "Desktop + Mobile"}
+        </span>
+      </div>
 
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          runAction(async () => {
-                            const summary = await onPullFromGitHub("merge");
-                            setStatusMsg(
-                              summary && summary.historyAdded > 0
-                                ? `Merged GitHub file (+${summary.albumsAdded} albums, +${summary.historyAdded} history).`
-                                : "Merged GitHub file into IndexedDB.",
-                            );
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
-                      >
-                        <RefreshCw size={12} />
-                        Pull (Merge)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          runAction(async () => {
-                            const saved = await onPushToGitHub();
-                            setStatusMsg(
-                              saved
-                                ? "Pushed current library commit to GitHub."
-                                : "Push paused: remote GitHub file changed on another device. Pull first to avoid overwriting newer edits.",
-                            );
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold border border-teal-400"
-                      >
-                        Push to GitHub
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => runAction(onDisconnectGitHubSync)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-rose-300 border border-slate-800"
-                      >
-                        <Unlink size={12} />
-                        Disconnect
-                      </button>
-                    </div>
+      {githubSync?.enabled ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-300">
+              Linked to{" "}
+              <code className="font-mono text-teal-300">
+                {githubSync.owner}/{githubSync.repo}@{githubSync.branch}:
+                {githubSync.path}
+              </code>
+            </span>
+            {githubSync.lastSyncedAt && (
+              <span className="font-mono text-[11px] text-slate-500">
+                Synced{" "}
+                {new Date(githubSync.lastSyncedAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
 
-                    <label className="flex items-center gap-2 pt-2 border-t border-slate-800 text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={githubSync.autoSync}
-                        onChange={(e) =>
-                          void onUpdateGitHubSyncOptions({
-                            autoSync: e.target.checked,
-                          })
-                        }
-                        className="accent-teal-500"
-                      />
-                      <span>
-                        Auto-commit library changes to GitHub (debounced)
-                      </span>
-                    </label>
-                  </div>
-                ) : (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void runAction(async () => {
-                        const res = await onConnectGitHubSync({
-                          owner: ghOwnerDraft,
-                          repo: ghRepoDraft,
-                          branch: ghBranchDraft,
-                          path: ghPathDraft,
-                          token: ghTokenDraft,
-                          autoSync: ghAutoSyncDraft,
-                        });
-                        setStatusMsg(
-                          res.createdFile
-                            ? "Connected GitHub and created your library file."
-                            : res.summary
-                              ? `Connected GitHub & merged (+${res.summary.albumsAdded} albums, +${res.summary.playlistsAdded} playlists).`
-                              : "Connected GitHub Repo Sync.",
-                        );
-                      });
-                    }}
-                    className="space-y-3"
-                  >
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Sync directly with a single private GitHub repo using a
-                      fine-grained Personal Access Token scoped to{" "}
-                      <strong className="text-slate-200">
-                        Contents: Read and write
-                      </strong>
-                      . Your token is stored only in local browser IndexedDB and
-                      is never included in exported files.
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                          GitHub Owner / Username
-                        </label>
-                        <input
-                          type="text"
-                          value={ghOwnerDraft}
-                          onChange={(e) => setGhOwnerDraft(e.target.value)}
-                          placeholder="your-username"
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                          Private Repo Name
-                        </label>
-                        <input
-                          type="text"
-                          value={ghRepoDraft}
-                          onChange={(e) => setGhRepoDraft(e.target.value)}
-                          placeholder="woundup-library"
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                          Branch
-                        </label>
-                        <input
-                          type="text"
-                          value={ghBranchDraft}
-                          onChange={(e) => setGhBranchDraft(e.target.value)}
-                          placeholder="main"
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                          File Path (.yaml / .json)
-                        </label>
-                        <input
-                          type="text"
-                          value={ghPathDraft}
-                          onChange={(e) => setGhPathDraft(e.target.value)}
-                          placeholder="woundup-albums.yaml"
-                          className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                        Fine-Grained Personal Access Token
-                      </label>
-                      <input
-                        type="password"
-                        value={ghTokenDraft}
-                        onChange={(e) => setGhTokenDraft(e.target.value)}
-                        placeholder="github_pat_..."
-                        className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 focus:outline-none"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={ghAutoSyncDraft}
-                          onChange={(e) => setGhAutoSyncDraft(e.target.checked)}
-                          className="accent-teal-500"
-                        />
-                        <span>Auto-commit changes</span>
-                      </label>
-                      <button
-                        type="submit"
-                        disabled={
-                          busyAction ||
-                          !ghOwnerDraft.trim() ||
-                          !ghRepoDraft.trim() ||
-                          !ghTokenDraft.trim()
-                        }
-                        className="px-3.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
-                      >
-                        Connect GitHub Repo
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
+          {githubModifiedExternally && (
+            <div className="p-2.5 rounded bg-amber-950/60 border border-amber-600 flex flex-wrap items-center justify-between gap-2 text-amber-200">
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle size={14} className="shrink-0" />
+                Remote GitHub file was updated on another device.
+              </span>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() =>
+                  runAction(async () => {
+                    const summary = await onPullFromGitHub("merge");
+                    setStatusMsg(
+                      summary && summary.historyAdded > 0
+                        ? `Pulled GitHub updates (+${summary.albumsAdded} albums, +${summary.historyAdded} history).`
+                        : "Pulled external updates from GitHub.",
+                    );
+                  })
+                }
+                className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold shrink-0"
+              >
+                Pull Changes
+              </button>
+            </div>
+          )}
 
-              {/* Option 3: Browser Direct Disk Sync (Chromium File System Access API) */}
-              <div className="p-4 rounded bg-slate-950 border border-slate-800 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-slate-100 font-bold uppercase">
-                    <FolderSync size={15} className="text-slate-400 shrink-0" />
-                    <span>Direct Browser Disk Sync (Chromium)</span>
-                  </div>
-                  <span className="text-[10px] text-slate-500 uppercase font-bold">
-                    Chrome / Brave / Edge Only
-                  </span>
-                </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() =>
+                runAction(async () => {
+                  const summary = await onPullFromGitHub("merge");
+                  setStatusMsg(
+                    summary && summary.historyAdded > 0
+                      ? `Merged GitHub file (+${summary.albumsAdded} albums, +${summary.historyAdded} history).`
+                      : "Merged GitHub file into IndexedDB.",
+                  );
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+            >
+              <RefreshCw size={12} />
+              Pull (Merge)
+            </button>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() =>
+                runAction(async () => {
+                  const saved = await onPushToGitHub();
+                  setStatusMsg(
+                    saved
+                      ? "Pushed current library commit to GitHub."
+                      : "Push paused: remote GitHub file changed on another device. Pull first to avoid overwriting newer edits.",
+                  );
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold border border-teal-400"
+            >
+              Push to GitHub
+            </button>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => runAction(onDisconnectGitHubSync)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-rose-300 border border-slate-800"
+            >
+              <Unlink size={12} />
+              Disconnect
+            </button>
+          </div>
 
-                {!fsSupported ? (
-                  <p className="text-[11px] text-slate-400">
-                    Direct File System Access linking is unavailable in this
-                    browser (Firefox/Safari/iOS). Use{" "}
-                    <strong className="text-slate-200">
-                      Option 1 (Local Helper)
-                    </strong>{" "}
-                    or{" "}
-                    <strong className="text-slate-200">
-                      Option 2 (GitHub Repo)
-                    </strong>{" "}
-                    above instead.
-                  </p>
-                ) : hasLinkedFile ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-200 font-bold">
-                        {syncMeta.linkedFileName ?? "Linked File"}
-                      </span>
-                      {syncMeta.lastSyncedAt && (
-                        <span className="text-[10px] text-slate-500">
-                          Synced{" "}
-                          {new Date(syncMeta.lastSyncedAt).toLocaleTimeString()}
-                        </span>
-                      )}
-                    </div>
+          <label
+            htmlFor="sync-gh-autosync-connected"
+            className="flex items-center gap-2 pt-2 border-t border-slate-800 text-slate-300 cursor-pointer"
+          >
+            <input
+              id="sync-gh-autosync-connected"
+              name="githubAutoSyncConnected"
+              type="checkbox"
+              checked={githubSync.autoSync}
+              onChange={(e) =>
+                void onUpdateGitHubSyncOptions({
+                  autoSync: e.target.checked,
+                })
+              }
+              className="accent-teal-500"
+            />
+            <span>Auto-commit library changes to GitHub (debounced)</span>
+          </label>
+        </div>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runAction(async () => {
+              const res = await onConnectGitHubSync({
+                owner: ghOwnerDraft,
+                repo: ghRepoDraft,
+                branch: ghBranchDraft,
+                path: ghPathDraft,
+                token: ghTokenDraft,
+                autoSync: ghAutoSyncDraft,
+              });
+              setStatusMsg(
+                res.createdFile
+                  ? "Connected GitHub and created your library file."
+                  : res.summary
+                    ? `Connected GitHub & merged (+${res.summary.albumsAdded} albums, +${res.summary.playlistsAdded} playlists).`
+                    : "Connected GitHub Repo Sync.",
+              );
+            });
+          }}
+          className="space-y-3"
+        >
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Sync directly with a single private GitHub repo using a fine-grained
+            Personal Access Token scoped to{" "}
+            <strong className="text-slate-200">Contents: Read and write</strong>
+            . Your token stays only in local browser IndexedDB and is never
+            exported.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label
+                htmlFor="sync-gh-owner"
+                className="block text-[11px] font-medium text-slate-300 mb-1"
+              >
+                GitHub Owner / Username
+              </label>
+              <input
+                id="sync-gh-owner"
+                name="githubOwner"
+                type="text"
+                value={ghOwnerDraft}
+                onChange={(e) => setGhOwnerDraft(e.target.value)}
+                placeholder="your-username"
+                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="sync-gh-repo"
+                className="block text-[11px] font-medium text-slate-300 mb-1"
+              >
+                Private Repo Name
+              </label>
+              <input
+                id="sync-gh-repo"
+                name="githubRepo"
+                type="text"
+                value={ghRepoDraft}
+                onChange={(e) => setGhRepoDraft(e.target.value)}
+                placeholder="woundup-library"
+                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="sync-gh-branch"
+                className="block text-[11px] font-medium text-slate-300 mb-1"
+              >
+                Branch
+              </label>
+              <input
+                id="sync-gh-branch"
+                name="githubBranch"
+                type="text"
+                value={ghBranchDraft}
+                onChange={(e) => setGhBranchDraft(e.target.value)}
+                placeholder="main"
+                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="sync-gh-path"
+                className="block text-[11px] font-medium text-slate-300 mb-1"
+              >
+                File Path (.yaml / .json)
+              </label>
+              <input
+                id="sync-gh-path"
+                name="githubPath"
+                type="text"
+                value={ghPathDraft}
+                onChange={(e) => setGhPathDraft(e.target.value)}
+                placeholder="woundup-albums.yaml"
+                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label
+              htmlFor="sync-gh-token"
+              className="block text-[11px] font-medium text-slate-300 mb-1"
+            >
+              Fine-Grained Personal Access Token
+            </label>
+            <input
+              id="sync-gh-token"
+              name="githubToken"
+              type="password"
+              autoComplete="off"
+              value={ghTokenDraft}
+              onChange={(e) => setGhTokenDraft(e.target.value)}
+              placeholder="github_pat_..."
+              className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:outline-none"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="sync-gh-autosync"
+              className="flex items-center gap-2 text-slate-300 cursor-pointer"
+            >
+              <input
+                id="sync-gh-autosync"
+                name="githubAutoSync"
+                type="checkbox"
+                checked={ghAutoSyncDraft}
+                onChange={(e) => setGhAutoSyncDraft(e.target.checked)}
+                className="accent-teal-500"
+              />
+              <span>Auto-commit changes</span>
+            </label>
+            <button
+              type="submit"
+              disabled={
+                busyAction ||
+                !ghOwnerDraft.trim() ||
+                !ghRepoDraft.trim() ||
+                !ghTokenDraft.trim()
+              }
+              className="px-3.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-semibold border border-teal-400"
+            >
+              Connect GitHub Repo
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
 
-                    {diskNeedsReconnect && (
-                      <div className="p-2.5 rounded bg-amber-950/50 border border-amber-700/60 flex items-center justify-between gap-2 text-amber-200">
-                        <span>
-                          Browser needs permission re-granted after reload.
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => runAction(onReconnectFile)}
-                          className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold uppercase"
-                        >
-                          Reconnect
-                        </button>
-                      </div>
-                    )}
+  const renderBrowserDiskCard = () => (
+    <div
+      key="sync-browser-disk"
+      className={`p-4 rounded bg-slate-950 border space-y-3 ${
+        fsSupported ? "border-slate-700" : "border-slate-800"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-slate-100 font-semibold">
+          <FolderSync
+            size={15}
+            className={fsSupported ? "text-teal-400 shrink-0" : "text-slate-400 shrink-0"}
+          />
+          <span>Direct Browser Disk Sync (Chromium)</span>
+        </div>
+        <span className="font-mono text-[11px] text-teal-400">
+          {fsSupported ? "Recommended · 1-Click" : "Chrome / Brave / Edge Only"}
+        </span>
+      </div>
 
-                    {diskModifiedExternally && (
-                      <div className="p-2.5 rounded bg-amber-950/60 border border-amber-600 flex items-center justify-between gap-2 text-amber-200">
-                        <span className="flex items-center gap-1.5">
-                          <AlertTriangle size={14} />
-                          Disk file changed externally (e.g. in IDE).
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            runAction(async () => {
-                              const summary = await onSyncFromDisk("merge");
-                              setStatusMsg(
-                                summary && summary.historyAdded > 0
-                                  ? `Loaded external edits (+${summary.albumsAdded} albums, +${summary.historyAdded} history).`
-                                  : "Loaded external edits from disk.",
-                              );
-                            })
-                          }
-                          className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase shrink-0"
-                        >
-                          Load Disk Edits
-                        </button>
-                      </div>
-                    )}
+      {!fsSupported ? (
+        <p className="text-xs text-slate-400">
+          Direct File System Access linking is unavailable in this browser
+          (Firefox/Safari/iOS). Use{" "}
+          <strong className="text-slate-200">Private GitHub Repo Sync</strong>{" "}
+          or <strong className="text-slate-200">Local Helper Sync</strong>{" "}
+          above instead.
+        </p>
+      ) : hasLinkedFile ? (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-200 font-semibold">
+              {syncMeta.linkedFileName ?? "Linked File"}
+            </span>
+            {syncMeta.lastSyncedAt && (
+              <span className="font-mono text-[11px] text-slate-500">
+                Synced {new Date(syncMeta.lastSyncedAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
 
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction(async () => {
-                            const summary = await onSyncFromDisk("merge");
-                            setStatusMsg(
-                              summary && summary.historyAdded > 0
-                                ? `Merged disk file into IndexedDB (+${summary.historyAdded} history).`
-                                : "Merged disk file into IndexedDB.",
-                            );
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
-                      >
-                        <RefreshCw size={12} />
-                        Reload From Disk (Merge)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction(async () => {
-                            const saved = await onSyncToDisk();
-                            setStatusMsg(
-                              saved
-                                ? "Saved current library to disk file."
-                                : "Save paused: disk file changed externally. Reload from disk first to avoid overwriting newer edits.",
-                            );
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold border border-teal-400"
-                      >
-                        Save to Disk Now
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => runAction(onUnlinkFile)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-rose-300 border border-slate-800"
-                      >
-                        <Unlink size={12} />
-                        Unlink
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runAction(async () => {
-                          const summary = await onLinkExistingFile();
-                          setStatusMsg(
-                            summary
-                              ? `Linked & merged (+${summary.albumsAdded} albums, +${summary.playlistsAdded} playlists${summary.historyAdded > 0 ? `, +${summary.historyAdded} history` : ""}).`
-                              : "Linked existing file.",
-                          );
-                        })
-                      }
-                      className="p-3 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left space-y-1 transition-colors"
-                    >
-                      <div className="flex items-center gap-2 font-bold text-teal-400 uppercase text-[11px]">
-                        <FolderOpen size={14} />
-                        Link Existing File
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        Pick an existing <code>albums.yaml</code> or{" "}
-                        <code>.json</code> file directly.
-                      </p>
-                    </button>
+          {diskNeedsReconnect && (
+            <div className="p-2.5 rounded bg-amber-950/50 border border-amber-700/60 flex items-center justify-between gap-2 text-amber-200">
+              <span>Browser needs permission re-granted after reload.</span>
+              <button
+                type="button"
+                onClick={() => runAction(onReconnectFile)}
+                className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold"
+              >
+                Reconnect
+              </button>
+            </div>
+          )}
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runAction(async () => {
-                          await onLinkNewFile();
-                          setStatusMsg("Created and linked new file on disk.");
-                        })
-                      }
-                      className="p-3 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left space-y-1 transition-colors"
-                    >
-                      <div className="flex items-center gap-2 font-bold text-slate-200 uppercase text-[11px]">
-                        <FilePlus2 size={14} />
-                        Create New Sync File
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        Save your current library to a new linked disk file.
-                      </p>
-                    </button>
-                  </div>
-                )}
-              </div>
+          {diskModifiedExternally && (
+            <div className="p-2.5 rounded bg-amber-950/60 border border-amber-600 flex items-center justify-between gap-2 text-amber-200">
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle size={14} />
+                Disk file changed externally (e.g. in IDE).
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  runAction(async () => {
+                    const summary = await onSyncFromDisk("merge");
+                    setStatusMsg(
+                      summary && summary.historyAdded > 0
+                        ? `Loaded external edits (+${summary.albumsAdded} albums, +${summary.historyAdded} history).`
+                        : "Loaded external edits from disk.",
+                    );
+                  })
+                }
+                className="px-3 py-1 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold shrink-0"
+              >
+                Load Disk Edits
+              </button>
+            </div>
+          )}
 
-              <label className="flex items-center gap-2 px-3 py-2.5 rounded bg-slate-950/70 border border-slate-800 text-slate-300 cursor-pointer">
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() =>
+                runAction(async () => {
+                  const summary = await onSyncFromDisk("merge");
+                  setStatusMsg(
+                    summary && summary.historyAdded > 0
+                      ? `Merged disk file into IndexedDB (+${summary.historyAdded} history).`
+                      : "Merged disk file into IndexedDB.",
+                  );
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+            >
+              <RefreshCw size={12} />
+              Reload From Disk (Merge)
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                runAction(async () => {
+                  const saved = await onSyncToDisk();
+                  setStatusMsg(
+                    saved
+                      ? "Saved current library to disk file."
+                      : "Save paused: disk file changed externally. Reload from disk first to avoid overwriting newer edits.",
+                  );
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold border border-teal-400"
+            >
+              Save to Disk Now
+            </button>
+            <button
+              type="button"
+              onClick={() => runAction(onUnlinkFile)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-rose-300 border border-slate-800"
+            >
+              <Unlink size={12} />
+              Unlink
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              runAction(async () => {
+                const summary = await onLinkExistingFile();
+                setStatusMsg(
+                  summary
+                    ? `Linked & merged (+${summary.albumsAdded} albums, +${summary.playlistsAdded} playlists${summary.historyAdded > 0 ? `, +${summary.historyAdded} history` : ""}).`
+                    : "Linked existing file.",
+                );
+              })
+            }
+            className="p-3 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left space-y-1 transition-colors"
+          >
+            <div className="flex items-center gap-2 font-semibold text-teal-400 text-xs">
+              <FolderOpen size={14} />
+              Link Existing File
+            </div>
+            <p className="text-xs text-slate-400">
+              Pick an existing <code className="font-mono">albums.yaml</code> or{" "}
+              <code className="font-mono">.json</code> file directly.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              runAction(async () => {
+                await onLinkNewFile();
+                setStatusMsg("Created and linked new file on disk.");
+              })
+            }
+            className="p-3 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-left space-y-1 transition-colors"
+          >
+            <div className="flex items-center gap-2 font-semibold text-slate-200 text-xs">
+              <FilePlus2 size={14} />
+              Create New Sync File
+            </div>
+            <p className="text-xs text-slate-400">
+              Save your current library to a new linked disk file.
+            </p>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const orderedSyncCards = (() => {
+    const entries: Array<{ active: boolean; priority: number; render: () => React.ReactNode }> = [
+      {
+        active: hasLinkedFile,
+        priority: fsSupported ? 1 : 3,
+        render: renderBrowserDiskCard,
+      },
+      {
+        active: Boolean(githubSync?.enabled),
+        priority: fsSupported ? 2 : 1,
+        render: renderGitHubCard,
+      },
+      {
+        active: Boolean(localHelper?.enabled),
+        priority: fsSupported ? 3 : 2,
+        render: renderLocalHelperCard,
+      },
+    ];
+    return entries
+      .sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1;
+        return a.priority - b.priority;
+      })
+      .map((e) => e.render());
+  })();
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-3 sm:p-4 font-sans"
+      onClick={onClose}
+    >
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="data-sync-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col focus:outline-none"
+      >
+        <div className="px-5 pt-4 border-b border-slate-800 shrink-0">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2
+              id="data-sync-modal-title"
+              className="text-base font-bold text-slate-100 truncate"
+            >
+              Settings, Sync &amp; Local Data
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div
+            role="tablist"
+            aria-label="Settings and data sections"
+            className="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar -mx-5 px-5"
+          >
+            {tabBtn("settings", "Settings")}
+            {tabBtn(
+              "skip-tracks",
+              skippedTrackUrls.length > 0
+                ? `Skip Tracks (${skippedTrackUrls.length})`
+                : "Skip Tracks",
+            )}
+            {tabBtn("disk", "Sync")}
+            {tabBtn("import", "Import")}
+            {tabBtn("export", "Export & AI")}
+          </div>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          {statusMsg && (
+            <div className="px-3 py-2 rounded bg-teal-950/60 border border-teal-700 text-teal-200">
+              {statusMsg}
+            </div>
+          )}
+          {errorMsg && (
+            <div className="px-3 py-2 rounded bg-rose-950/60 border border-rose-700 text-rose-200">
+              {errorMsg}
+            </div>
+          )}
+
+          {tab === "disk" && (
+            <div className="space-y-4">
+              <p className="text-slate-400 leading-relaxed">
+                Your library always lives offline in browser IndexedDB. Connect
+                any sync option below to share a{" "}
+                <code className="font-mono text-teal-400">.yaml</code> or{" "}
+                <code className="font-mono text-teal-400">.json</code> file
+                across browsers, devices, Syncthing, or your IDE.
+              </p>
+
+              {orderedSyncCards}
+
+              <label
+                htmlFor="sync-include-history"
+                className="flex items-center gap-2 px-3 py-2.5 rounded bg-slate-950/70 border border-slate-800 text-slate-300 cursor-pointer"
+              >
                 <input
+                  id="sync-include-history"
+                  name="includeHistoryInSyncFile"
                   type="checkbox"
                   checked={settings.includeHistoryInSyncFile}
                   onChange={(e) =>
@@ -1105,8 +1246,7 @@ export function DataSyncModal({
                   className="accent-teal-500"
                 />
                 <span>
-                  Include playback history in sync files (applies to Local
-                  Helper, GitHub, and Chromium Disk Sync — disable for cleaner
+                  Include playback history in sync files (disable for cleaner
                   Git diffs)
                 </span>
               </label>
@@ -1135,34 +1275,53 @@ export function DataSyncModal({
 
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-slate-400">
+                  <label
+                    htmlFor="sync-import-yaml-text"
+                    className="text-slate-400"
+                  >
                     Or paste structured YAML / JSON (including AI-chat{" "}
-                    <code>```yaml</code> blocks):
-                  </p>
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer">
-                    <Upload size={13} />
-                    LOAD FILE
-                    <input
-                      type="file"
-                      accept=".yaml,.yml,.json"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
+                    <code className="font-mono">```yaml</code> blocks):
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => importFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold"
+                  >
+                    <Upload size={13} />
+                    Load File
+                  </button>
+                  <input
+                    ref={importFileInputRef}
+                    id="sync-import-file"
+                    name="syncImportFile"
+                    type="file"
+                    accept=".yaml,.yml,.json"
+                    onChange={(e) => {
+                      handleFileUpload(e);
+                      e.target.value = "";
+                    }}
+                    className="hidden"
+                  />
                 </div>
 
                 <textarea
+                  id="sync-import-yaml-text"
+                  name="syncImportYamlText"
                   rows={8}
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
                   placeholder={`version: 1\nalbums:\n  - title: "Selected Ambient Works"\n    artist: "Aphex Twin"\n    youtubePlaylistId: "OLAK5uy_..."\n    tags: ["ambient-techno", "90s"]`}
-                  className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded p-3 text-slate-100 placeholder-slate-700 focus:outline-none"
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded p-3 font-mono text-xs text-slate-100 placeholder-slate-600 focus:outline-none"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-4">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
+                    <label
+                      htmlFor="sync-import-mode-merge"
+                      className="flex items-center gap-1.5 cursor-pointer"
+                    >
                       <input
+                        id="sync-import-mode-merge"
                         type="radio"
                         name="importMode"
                         checked={importMode === "merge"}
@@ -1171,8 +1330,12 @@ export function DataSyncModal({
                       />
                       <span>Merge (upsert &amp; keep existing)</span>
                     </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
+                    <label
+                      htmlFor="sync-import-mode-replace"
+                      className="flex items-center gap-1.5 cursor-pointer"
+                    >
                       <input
+                        id="sync-import-mode-replace"
                         type="radio"
                         name="importMode"
                         checked={importMode === "replace"}
@@ -1181,8 +1344,13 @@ export function DataSyncModal({
                       />
                       <span className="text-amber-300">Replace library</span>
                     </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-400">
+                    <label
+                      htmlFor="sync-import-include-history"
+                      className="flex items-center gap-1.5 cursor-pointer text-slate-400"
+                    >
                       <input
+                        id="sync-import-include-history"
+                        name="importHistory"
                         type="checkbox"
                         checked={importHistory}
                         onChange={(e) => setImportHistory(e.target.checked)}
@@ -1196,7 +1364,7 @@ export function DataSyncModal({
                     type="button"
                     disabled={!importText.trim()}
                     onClick={handleApplyImport}
-                    className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-bold uppercase border border-teal-400"
+                    className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white font-semibold border border-teal-400"
                   >
                     Apply Import
                   </button>
@@ -1228,11 +1396,16 @@ export function DataSyncModal({
               </div>
 
               <div className="p-4 rounded bg-slate-950 border border-slate-800 space-y-3">
-                <div className="font-bold text-slate-100 uppercase">
+                <div className="font-semibold text-slate-100">
                   Download Local Backup
                 </div>
-                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                <label
+                  htmlFor="export-include-history"
+                  className="flex items-center gap-2 text-slate-300 cursor-pointer"
+                >
                   <input
+                    id="export-include-history"
+                    name="exportIncludeHistory"
                     type="checkbox"
                     checked={exportIncludeHistory}
                     onChange={(e) => setExportIncludeHistory(e.target.checked)}
@@ -1264,75 +1437,123 @@ export function DataSyncModal({
 
           {tab === "settings" && (
             <div className="space-y-6">
-              <form onSubmit={handleSaveSettings} className="space-y-4">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Rediscover Threshold (Days Untouched)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    value={dustyDraft}
-                    onChange={(e) => setDustyDraft(e.target.value)}
-                    className="w-32 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
-                  />
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-100">
+                    Playback Preferences
+                  </div>
+                  {toggleSavedFlash && (
+                    <span
+                      role="status"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-950 border border-teal-600/60 text-[11px] text-teal-300 font-medium"
+                    >
+                      <Check size={11} />
+                      Saved
+                    </span>
+                  )}
                 </div>
 
-                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.autoAdvanceOnAlbumEnd}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        autoAdvanceOnAlbumEnd: e.target.checked,
-                      })
-                    }
-                    className="accent-teal-500"
-                  />
-                  <span>
-                    Auto-advance to next album in rotation when an album finishes
-                  </span>
-                </label>
+                <div className="space-y-2.5">
+                  <label
+                    htmlFor="setting-auto-advance"
+                    className="flex items-center gap-2.5 text-slate-200 cursor-pointer"
+                  >
+                    <input
+                      id="setting-auto-advance"
+                      name="autoAdvanceOnAlbumEnd"
+                      type="checkbox"
+                      checked={settings.autoAdvanceOnAlbumEnd}
+                      onChange={(e) => {
+                        void onUpdateSettings({
+                          autoAdvanceOnAlbumEnd: e.target.checked,
+                        });
+                        flashToggleSaved();
+                      }}
+                      className="accent-teal-500"
+                    />
+                    <span>
+                      Auto-advance to next album in rotation when an album finishes
+                    </span>
+                  </label>
 
-                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.autoSkipErrorAlbums}
-                    onChange={(e) =>
-                      onUpdateSettings({ autoSkipErrorAlbums: e.target.checked })
-                    }
-                    className="accent-teal-500"
-                  />
-                  <span>
-                    Auto-skip albums when YouTube reports an unavailable/disabled
-                    embed
-                  </span>
-                </label>
+                  <label
+                    htmlFor="setting-auto-skip-errors"
+                    className="flex items-center gap-2.5 text-slate-200 cursor-pointer"
+                  >
+                    <input
+                      id="setting-auto-skip-errors"
+                      name="autoSkipErrorAlbums"
+                      type="checkbox"
+                      checked={settings.autoSkipErrorAlbums}
+                      onChange={(e) => {
+                        void onUpdateSettings({
+                          autoSkipErrorAlbums: e.target.checked,
+                        });
+                        flashToggleSaved();
+                      }}
+                      className="accent-teal-500"
+                    />
+                    <span>
+                      Auto-skip albums when YouTube reports an unavailable/disabled
+                      embed
+                    </span>
+                  </label>
 
-                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.keepScreenAwake}
-                    onChange={(e) =>
-                      onUpdateSettings({ keepScreenAwake: e.target.checked })
-                    }
-                    className="accent-teal-500"
-                  />
-                  <span>
-                    Keep screen awake while playing (prevents auto-lock on
-                    supported browsers)
-                  </span>
-                </label>
+                  <label
+                    htmlFor="setting-keep-screen-awake"
+                    className="flex items-center gap-2.5 text-slate-200 cursor-pointer"
+                  >
+                    <input
+                      id="setting-keep-screen-awake"
+                      name="keepScreenAwake"
+                      type="checkbox"
+                      checked={settings.keepScreenAwake}
+                      onChange={(e) => {
+                        void onUpdateSettings({
+                          keepScreenAwake: e.target.checked,
+                        });
+                        flashToggleSaved();
+                      }}
+                      className="accent-teal-500"
+                    />
+                    <span>
+                      Keep screen awake while playing (prevents auto-lock on
+                      supported browsers)
+                    </span>
+                  </label>
+                </div>
 
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white font-bold uppercase border border-teal-400"
+                <form
+                  onSubmit={handleSaveSettings}
+                  className="pt-3 border-t border-slate-800/80 flex flex-wrap items-end gap-2.5"
                 >
-                  <Settings size={13} />
-                  Save Settings
-                </button>
-              </form>
+                  <div>
+                    <label
+                      htmlFor="setting-dusty-threshold"
+                      className="block text-xs font-medium text-slate-300 mb-1"
+                    >
+                      Rediscover Threshold (days untouched)
+                    </label>
+                    <input
+                      id="setting-dusty-threshold"
+                      name="dustyThresholdDays"
+                      type="number"
+                      min={1}
+                      max={3650}
+                      value={dustyDraft}
+                      onChange={(e) => setDustyDraft(e.target.value)}
+                      className="w-32 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-1.5 font-mono text-slate-100 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 text-white font-semibold border border-teal-400"
+                  >
+                    <Settings size={13} />
+                    Apply
+                  </button>
+                </form>
+              </div>
 
               <div className="pt-4 border-t border-slate-800 space-y-2.5">
                 <div className="font-bold text-slate-100 uppercase">

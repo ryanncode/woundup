@@ -37,6 +37,7 @@ import {
   TIER_META,
   VOCAL_LABELS,
   formatDuration,
+  formatPlayCount,
   formatRelativePlay,
 } from "./shared";
 
@@ -47,6 +48,7 @@ interface AlbumCardProps {
   isCurrent: boolean;
   isPlaying: boolean;
   isSelected?: boolean;
+  inlineExpand?: boolean;
   isDragging?: boolean;
   onToggleSelect?: () => void;
   onDragHandlePointerDown?: (e: React.PointerEvent<HTMLButtonElement>) => void;
@@ -142,8 +144,13 @@ function InlineUrlLinker({
         </a>
       </div>
 
-      <form onSubmit={submit} className="flex items-center gap-1">
+      <form onSubmit={submit} className="flex items-center gap-1.5">
+        <label htmlFor={`inline-url-${album.id}`} className="sr-only">
+          Stream URL for {album.title}
+        </label>
         <input
+          id={`inline-url-${album.id}`}
+          name="inlineAlbumUrl"
           type="text"
           value={urlDraft}
           onChange={(e) => {
@@ -153,21 +160,21 @@ function InlineUrlLinker({
           placeholder={
             compact
               ? "Paste YT / SoundCloud URL..."
-              : "Paste OLAK5uy_ / YouTube / SoundCloud URL..."
+              : "Paste YouTube or SoundCloud URL..."
           }
-          className="flex-1 min-w-0 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2 py-1 text-[11px] text-slate-100 placeholder-slate-600 focus:outline-none"
+          className="flex-1 min-w-0 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
         />
         <button
           type="submit"
           disabled={!urlDraft.trim() || saving}
           title="Attach YouTube or SoundCloud URL"
-          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-[10px] font-bold uppercase shrink-0"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-semibold shrink-0"
         >
-          <Check size={11} />
+          <Check size={12} />
           Link
         </button>
       </form>
-      {err && <p className="text-[10px] text-rose-300">{err}</p>}
+      {err && <p className="text-[11px] text-rose-300">{err}</p>}
     </div>
   );
 }
@@ -186,7 +193,7 @@ function shouldToggleCardSelection(
   return !interactive || interactive === container;
 }
 
-function ExpandedAlbumDetails({
+export function ExpandedAlbumDetails({
   album,
   playable,
   playLabel,
@@ -299,16 +306,18 @@ function ExpandedAlbumDetails({
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
-        <span className="truncate">{album.artist}</span>
-        {album.year && <span>· {album.year}</span>}
-        {album.trackCount && <span>· {album.trackCount} tracks</span>}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+        <span className="truncate font-medium text-slate-300">{album.artist}</span>
+        {album.year && <span className="font-mono">· {album.year}</span>}
+        {album.trackCount && (
+          <span className="font-mono">· {album.trackCount} tracks</span>
+        )}
         {album.durationSeconds && (
-          <span>· {formatDuration(album.durationSeconds)}</span>
+          <span className="font-mono">· {formatDuration(album.durationSeconds)}</span>
         )}
         {playable ? (
-          <span className="text-slate-500">
-            · {stats?.completedCount ?? 0} plays ({playLabel})
+          <span className="text-slate-400">
+            · {formatPlayCount(stats?.completedCount ?? 0)} ({playLabel})
           </span>
         ) : (
           <span className="text-amber-400/90">· Awaiting URL</span>
@@ -469,6 +478,8 @@ function ExpandedAlbumDetails({
           )}
           {showRowControls && onChangeArcRole && (
             <select
+              id={`arc-role-${album.id}`}
+              name="albumArcRole"
               value={arcRole ?? ""}
               onChange={(e) =>
                 onChangeArcRole(
@@ -476,7 +487,7 @@ function ExpandedAlbumDetails({
                 )
               }
               aria-label="Sequence arc role"
-              className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-300"
+              className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-300"
             >
               <option value="">Role: Auto</option>
               {(Object.keys(ARC_ROLE_LABELS) as PlaylistArcRole[]).map((r) => (
@@ -490,10 +501,12 @@ function ExpandedAlbumDetails({
             availableSections &&
             availableSections.length > 0 && (
               <select
+                id={`section-select-${album.id}`}
+                name="albumSection"
                 value={primarySection ?? ""}
                 onChange={(e) => onChangeSection(e.target.value || null)}
                 aria-label="Sub section"
-                className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-teal-300 max-w-48"
+                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-teal-300 max-w-52"
               >
                 <option value="">Section: Back Catalogue</option>
                 {availableSections.map((sec) => (
@@ -634,6 +647,7 @@ export function AlbumCard({
   isCurrent,
   isPlaying,
   isSelected = false,
+  inlineExpand = true,
   isDragging = false,
   onToggleSelect,
   onDragHandlePointerDown,
@@ -698,6 +712,8 @@ export function AlbumCard({
           ? "bg-slate-900/75 border-slate-800/90 hover:border-amber-600/50"
           : "bg-slate-900/90 border-slate-800 hover:border-slate-600";
 
+  const completedCount = stats?.completedCount ?? 0;
+
   if (viewMode === "list") {
     return (
       <div
@@ -707,13 +723,12 @@ export function AlbumCard({
         onDragOver={onDragHandlePointerDown ? undefined : onDragOver}
         onDrop={onDragHandlePointerDown ? undefined : onDrop}
         onClick={handleSurfaceClick}
-        aria-expanded={isSelected}
-        className={`group flex flex-col px-2.5 py-1.5 rounded border transition-colors font-mono ${
+        className={`group flex flex-col px-2.5 py-2 sm:py-1.5 rounded border transition-colors font-sans ${
           onToggleSelect ? "cursor-pointer" : ""
         } ${cardSurfaceClass}`}
       >
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 flex-1 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
             {isPlaylistOrderMode && (
               <div className="flex items-center gap-1 shrink-0 text-slate-500">
                 {onDragHandlePointerDown ? (
@@ -722,7 +737,7 @@ export function AlbumCard({
                     onPointerDown={onDragHandlePointerDown}
                     title="Drag to reorder"
                     aria-label={`Drag to reorder ${album.title}`}
-                    className={`p-1 -ml-1 rounded touch-none select-none transition-colors ${
+                    className={`hidden sm:inline-flex p-1 -ml-1 rounded touch-none select-none transition-colors ${
                       isDragging
                         ? "cursor-grabbing text-teal-300 bg-teal-900/60"
                         : "cursor-grab text-slate-500 hover:text-teal-300 hover:bg-slate-800/80"
@@ -733,10 +748,10 @@ export function AlbumCard({
                 ) : draggable ? (
                   <GripVertical
                     size={13}
-                    className="cursor-grab active:cursor-grabbing text-slate-600 hover:text-slate-300"
+                    className="hidden sm:inline-block cursor-grab active:cursor-grabbing text-slate-600 hover:text-slate-300"
                   />
                 ) : null}
-                <span className="w-5 text-right text-[10px] font-bold text-slate-500">
+                <span className="w-5 text-right font-mono text-[11px] tabular-nums font-semibold text-slate-500">
                   {String(orderIndex + 1).padStart(2, "0")}
                 </span>
               </div>
@@ -745,92 +760,140 @@ export function AlbumCard({
             <button
               type="button"
               onClick={playable ? onPlay : onEdit}
-              className="relative w-8 h-8 shrink-0 rounded overflow-hidden group/art"
-              title={playable ? "Play album" : "Edit / link album"}
+              aria-label={
+                playable
+                  ? `Play ${album.artist} — ${album.title}`
+                  : `Link URL for ${album.title}`
+              }
+              className="relative w-10 h-10 sm:w-8 sm:h-8 shrink-0 rounded overflow-hidden group/art"
+              title={playable ? "Play album in rotation" : "Edit / link album"}
             >
               <AlbumArtwork
                 coverUrl={album.coverUrl}
                 title={album.title}
                 artist={album.artist}
-                className="w-8 h-8 rounded"
+                size="thumb"
+                className="w-10 h-10 sm:w-8 sm:h-8 rounded"
               />
               {playable ? (
                 <span className="absolute inset-0 bg-black/50 opacity-0 group-hover/art:opacity-100 flex items-center justify-center transition-opacity">
-                  <Play size={13} className="text-white" fill="currentColor" />
+                  <Play size={14} className="text-white" fill="currentColor" />
                 </span>
               ) : (
                 <span className="absolute inset-0 bg-amber-950/70 flex items-center justify-center">
-                  <Link2 size={12} className="text-amber-300" />
+                  <Link2 size={13} className="text-amber-300" />
                 </span>
               )}
             </button>
 
-            <div className="min-w-0 flex-1 flex items-center gap-1.5">
-              <span className="text-xs text-slate-300 truncate select-text">
-                {album.artist} -{" "}
-                <span className="font-bold text-slate-100">{album.title}</span>
-                {album.year ? ` (${album.year})` : ""}
-              </span>
-              {album.kind && album.kind !== "album" && (
-                <span className="px-1 py-px rounded bg-slate-950 border border-slate-700 text-[9px] text-slate-300 uppercase shrink-0">
-                  {KIND_LABELS[album.kind]}
+            <div className="min-w-0 flex-1">
+              {/* Mobile 2-line scannable layout: Line 1 = Title, Line 2 = Artist · Year · Status */}
+              <div className="sm:hidden min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[13px] font-semibold text-slate-100 truncate select-text">
+                    {album.title}
+                  </span>
+                  {isCurrent && (
+                    <span className="px-1.5 py-px rounded bg-teal-700 font-mono text-[10px] font-bold uppercase text-white shrink-0">
+                      {isPlaying ? "Playing" : "Loaded"}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5 min-w-0">
+                  <span className="truncate select-text">{album.artist}</span>
+                  {album.year && (
+                    <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                      · {album.year}
+                    </span>
+                  )}
+                  {!playable ? (
+                    <span className="px-1 py-px rounded bg-amber-950/70 border border-amber-700/70 font-mono text-[10px] text-amber-300 uppercase shrink-0">
+                      Unlinked
+                    </span>
+                  ) : album.linkStatus === "error" ? (
+                    <span className="px-1 py-px rounded bg-rose-950 border border-rose-700 font-mono text-[10px] text-rose-300 uppercase shrink-0">
+                      Err
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              {/* Desktop single-line scannable layout */}
+              <div className="hidden sm:flex items-center gap-1.5 min-w-0">
+                <span className="text-[13px] text-slate-300 truncate select-text">
+                  {album.artist} –{" "}
+                  <span className="font-semibold text-slate-100">
+                    {album.title}
+                  </span>
+                  {album.year ? (
+                    <span className="font-mono text-xs text-slate-400">
+                      {" "}
+                      ({album.year})
+                    </span>
+                  ) : null}
                 </span>
-              )}
-              {playable &&
-                album.soundcloudUrl &&
-                !album.youtubePlaylistId &&
-                !album.youtubeVideoId && (
-                  <span
-                    title="Plays via SoundCloud embed"
-                    className="px-1 py-px rounded bg-orange-950/80 border border-orange-600/60 text-[9px] text-orange-300 font-bold uppercase shrink-0"
-                  >
-                    SC
+                {album.kind && album.kind !== "album" && (
+                  <span className="px-1.5 py-px rounded bg-slate-950 border border-slate-700 font-mono text-[10px] text-slate-300 uppercase shrink-0">
+                    {KIND_LABELS[album.kind]}
                   </span>
                 )}
-              {isCurrent && (
-                <span className="px-1.5 py-px rounded bg-teal-700 text-[9px] font-bold uppercase tracking-wider text-white shrink-0">
-                  {isPlaying ? "Playing" : "Loaded"}
-                </span>
-              )}
-              {!playable ? (
-                <span className="px-1 py-px rounded bg-amber-950/70 border border-amber-700/70 text-[9px] text-amber-300 uppercase shrink-0">
-                  Unlinked
-                </span>
-              ) : album.linkStatus === "error" ? (
-                <span
-                  title="Embed error reported by YouTube"
-                  className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-rose-950 border border-rose-700 text-[9px] text-rose-300 uppercase shrink-0"
-                >
-                  <AlertTriangle size={9} />
-                  Err
-                </span>
-              ) : stats?.isNeverPlayed ? (
-                <span className="px-1 py-px rounded bg-slate-800 border border-slate-700 text-[9px] text-teal-400 uppercase shrink-0">
-                  New
-                </span>
-              ) : (
-                stats?.isDusty && (
-                  <span
-                    title="Unplayed or untouched recently"
-                    className="px-1 py-px rounded bg-amber-950/70 border border-amber-700/60 text-[9px] text-amber-300 uppercase shrink-0"
-                  >
-                    Idle
+                {playable &&
+                  album.soundcloudUrl &&
+                  !album.youtubePlaylistId &&
+                  !album.youtubeVideoId && (
+                    <span
+                      title="Plays via SoundCloud embed"
+                      className="px-1.5 py-px rounded bg-orange-950/80 border border-orange-600/60 font-mono text-[10px] text-orange-300 font-bold uppercase shrink-0"
+                    >
+                      SC
+                    </span>
+                  )}
+                {isCurrent && (
+                  <span className="px-1.5 py-px rounded bg-teal-700 font-mono text-[10px] font-bold uppercase tracking-wider text-white shrink-0">
+                    {isPlaying ? "Playing" : "Loaded"}
                   </span>
-                )
-              )}
+                )}
+                {!playable ? (
+                  <span className="px-1.5 py-px rounded bg-amber-950/70 border border-amber-700/70 font-mono text-[10px] text-amber-300 uppercase shrink-0">
+                    Unlinked
+                  </span>
+                ) : album.linkStatus === "error" ? (
+                  <span
+                    title="Embed error reported by YouTube"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-rose-950 border border-rose-700 font-mono text-[10px] text-rose-300 uppercase shrink-0"
+                  >
+                    <AlertTriangle size={10} />
+                    Err
+                  </span>
+                ) : stats?.isNeverPlayed ? (
+                  <span className="px-1.5 py-px rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-teal-400 uppercase shrink-0">
+                    New
+                  </span>
+                ) : (
+                  stats?.isDusty && (
+                    <span
+                      title="Unplayed or untouched recently"
+                      className="px-1.5 py-px rounded bg-amber-950/70 border border-amber-700/60 font-mono text-[10px] text-amber-300 uppercase shrink-0"
+                    >
+                      Idle
+                    </span>
+                  )
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Clean Row Actions */}
-          <div className="flex items-center gap-0.5 shrink-0">
+          {/* Clean Row Actions (touch-friendly >= 40px on mobile, compact on desktop) */}
+          <div className="flex items-center gap-1 shrink-0">
             {playable && (
               <button
                 type="button"
                 onClick={onPlay}
-                title="Play album"
-                className="p-1 rounded bg-slate-950/80 border border-slate-800 text-teal-400 hover:text-teal-300 hover:border-teal-600/60"
+                title="Play from this album in rotation"
+                aria-label={`Play ${album.artist} — ${album.title}`}
+                className="min-w-10 min-h-10 sm:min-w-0 sm:min-h-0 p-2 sm:p-1.5 rounded bg-slate-950/80 border border-slate-800 text-teal-400 hover:text-teal-300 hover:border-teal-600/60 inline-flex items-center justify-center"
               >
-                <Play size={12} fill="currentColor" />
+                <Play size={14} className="sm:w-3 sm:h-3" fill="currentColor" />
               </button>
             )}
 
@@ -839,28 +902,33 @@ export function AlbumCard({
                 type="button"
                 onClick={onQueueNext}
                 title="Queue next in rotation"
-                className="p-1 rounded bg-slate-950/80 border border-slate-800 text-slate-400 hover:text-teal-300"
+                aria-label={`Queue ${album.title} next`}
+                className="hidden sm:inline-flex p-1.5 rounded bg-slate-950/80 border border-slate-800 text-slate-400 hover:text-teal-300 items-center justify-center"
               >
-                <ListPlus size={12} />
+                <ListPlus size={13} />
               </button>
             )}
 
             {onToggleSelect && (
-              <span
-                className="pl-1 text-slate-600 group-hover:text-slate-400"
-                aria-hidden="true"
+              <button
+                type="button"
+                onClick={onToggleSelect}
+                aria-expanded={isSelected}
+                aria-label={`${isSelected ? "Hide" : "Show"} details for ${album.artist} — ${album.title}`}
+                title={isSelected ? "Hide album details" : "Show album details"}
+                className="min-w-10 min-h-10 sm:min-w-0 sm:min-h-0 p-2 sm:p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800/80 inline-flex items-center justify-center"
               >
                 {isSelected ? (
-                  <ChevronUp size={13} />
+                  <ChevronUp size={15} className="sm:w-3.5 sm:h-3.5" />
                 ) : (
-                  <ChevronDown size={13} />
+                  <ChevronDown size={15} className="sm:w-3.5 sm:h-3.5" />
                 )}
-              </span>
+              </button>
             )}
           </div>
         </div>
 
-        {isSelected && (
+        {isSelected && inlineExpand && (
           <div className="mt-2">
             <ExpandedAlbumDetails
               album={album}
@@ -907,8 +975,7 @@ export function AlbumCard({
       onDragOver={onDragOver}
       onDrop={onDrop}
       onClick={handleSurfaceClick}
-      aria-expanded={isSelected}
-      className={`group flex flex-col rounded border overflow-hidden transition-all font-mono ${
+      className={`group flex flex-col rounded border overflow-hidden transition-all font-sans ${
         onToggleSelect ? "cursor-pointer" : ""
       } ${cardSurfaceClass}`}
     >
@@ -917,36 +984,38 @@ export function AlbumCard({
           coverUrl={album.coverUrl}
           title={album.title}
           artist={album.artist}
+          year={album.year}
+          size="card"
           className="w-full aspect-square border-0"
         />
 
         {/* Overlay Badges */}
         <div className="absolute top-2 left-2 flex flex-wrap items-center gap-1 pr-2">
           {isPlaylistOrderMode && (
-            <span className="px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-700 text-[10px] font-bold text-slate-200">
+            <span className="px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-700 font-mono text-[11px] font-bold text-slate-200">
               #{orderIndex + 1}
             </span>
           )}
           {!playable ? (
-            <span className="px-1.5 py-0.5 rounded bg-amber-950/95 border border-amber-500/70 text-[9px] font-bold text-amber-200 uppercase">
+            <span className="px-1.5 py-0.5 rounded bg-amber-950/95 border border-amber-500/70 font-mono text-[10px] font-bold text-amber-200 uppercase">
               Unlinked
             </span>
           ) : stats?.isNeverPlayed ? (
-            <span className="px-1.5 py-0.5 rounded bg-slate-950/90 border border-teal-500/60 text-[9px] font-bold text-teal-300 uppercase">
+            <span className="px-1.5 py-0.5 rounded bg-slate-950/90 border border-teal-500/60 font-mono text-[10px] font-bold text-teal-300 uppercase">
               New
             </span>
           ) : (
             stats?.isDusty && (
               <span
                 title="Unplayed or untouched recently"
-                className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 text-[9px] font-bold text-amber-300 uppercase"
+                className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/60 font-mono text-[10px] font-bold text-amber-300 uppercase"
               >
                 Idle
               </span>
             )
           )}
           {album.kind && album.kind !== "album" && (
-            <span className="px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-700 text-[9px] text-slate-300 uppercase">
+            <span className="px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-700 font-mono text-[10px] text-slate-300 uppercase">
               {KIND_LABELS[album.kind]}
             </span>
           )}
@@ -956,13 +1025,13 @@ export function AlbumCard({
             !album.youtubeVideoId && (
               <span
                 title="Plays via SoundCloud embed"
-                className="px-1.5 py-0.5 rounded bg-orange-950/90 border border-orange-500/60 text-[9px] font-bold text-orange-200 uppercase"
+                className="px-1.5 py-0.5 rounded bg-orange-950/90 border border-orange-500/60 font-mono text-[10px] font-bold text-orange-200 uppercase"
               >
                 SC
               </span>
             )}
           {album.linkStatus === "error" && (
-            <span className="px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-500/70 text-[9px] font-bold text-rose-200 uppercase">
+            <span className="px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-500/70 font-mono text-[10px] font-bold text-rose-200 uppercase">
               Error
             </span>
           )}
@@ -974,7 +1043,7 @@ export function AlbumCard({
             type="button"
             onClick={onCycleTier}
             title={`Rotation tier: ${tierMeta.label} (click to cycle)`}
-            className={`absolute top-2 right-2 px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${
+            className={`absolute top-2 right-2 px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold uppercase ${
               tier === "heavy"
                 ? "bg-teal-950/95 border-teal-400 text-teal-200"
                 : tier === "deep"
@@ -991,33 +1060,51 @@ export function AlbumCard({
           <button
             type="button"
             onClick={onPlay}
-            className={`absolute bottom-2 right-2 w-10 h-10 rounded-full flex items-center justify-center border shadow-lg transition-all ${
+            aria-label={`Play ${album.artist} — ${album.title}`}
+            className={`absolute bottom-2 right-2 w-11 h-11 rounded-full flex items-center justify-center border shadow-lg transition-all ${
               isCurrent
                 ? "bg-teal-500 border-teal-300 text-slate-950 opacity-100"
                 : "bg-teal-700/95 border-teal-400 text-white opacity-90 group-hover:opacity-100 group-hover:scale-105"
             }`}
-            title={`Play ${album.title}`}
+            title={`Play ${album.title} in rotation`}
           >
-            <Play size={16} fill="currentColor" className="ml-0.5" />
+            <Play size={17} fill="currentColor" className="ml-0.5" />
           </button>
         )}
       </div>
 
       <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
         <div>
-          <div
-            className="font-bold text-xs text-slate-100 line-clamp-1"
-            title={album.title}
-          >
-            {album.title}
-          </div>
-          <p className="text-[11px] text-slate-400 truncate mt-0.5">
+          {onToggleSelect ? (
+            <button
+              type="button"
+              onClick={onToggleSelect}
+              aria-expanded={isSelected}
+              className="font-semibold text-[13px] text-slate-100 hover:text-teal-300 line-clamp-1 text-left w-full transition-colors"
+              title={album.title}
+            >
+              {album.title}
+            </button>
+          ) : (
+            <div
+              className="font-semibold text-[13px] text-slate-100 line-clamp-1"
+              title={album.title}
+            >
+              {album.title}
+            </div>
+          )}
+          <p className="text-xs text-slate-400 truncate mt-0.5">
             {album.artist}
-            {album.year ? ` · ${album.year}` : ""}
+            {album.year ? (
+              <span className="font-mono text-[11px] text-slate-500">
+                {" "}
+                · {album.year}
+              </span>
+            ) : null}
           </p>
         </div>
 
-        {isSelected && (
+        {isSelected && inlineExpand && (
           <ExpandedAlbumDetails
             album={album}
             playable={playable}
@@ -1043,13 +1130,15 @@ export function AlbumCard({
           />
         )}
 
-        <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-1 text-[10px] text-slate-500">
+        <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-1 text-[11px] text-slate-400">
           <span className="truncate">
-            {playable
-              ? `${stats?.completedCount ?? 0} plays · ${playLabel}`
-              : "Awaiting URL"}
+            {!playable
+              ? "Awaiting URL"
+              : completedCount === 0
+                ? "Unplayed"
+                : `${formatPlayCount(completedCount)} · ${playLabel}`}
           </span>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             {isPlaylistOrderMode && (
               <>
                 <button
@@ -1057,18 +1146,20 @@ export function AlbumCard({
                   onClick={onMoveUp}
                   disabled={!canMoveUp}
                   title="Move earlier"
+                  aria-label={`Move ${album.title} earlier`}
                   className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white disabled:opacity-25"
                 >
-                  <ArrowUp size={12} />
+                  <ArrowUp size={13} />
                 </button>
                 <button
                   type="button"
                   onClick={onMoveDown}
                   disabled={!canMoveDown}
                   title="Move later"
+                  aria-label={`Move ${album.title} later`}
                   className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white disabled:opacity-25"
                 >
-                  <ArrowDown size={12} />
+                  <ArrowDown size={13} />
                 </button>
               </>
             )}
@@ -1077,27 +1168,30 @@ export function AlbumCard({
                 type="button"
                 onClick={onQueueNext}
                 title="Queue next"
+                aria-label={`Queue ${album.title} next`}
                 className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-teal-300"
               >
-                <ListPlus size={12} />
+                <ListPlus size={13} />
               </button>
             )}
             <button
               type="button"
               onClick={onEdit}
               title="Edit album"
+              aria-label={`Edit ${album.title}`}
               className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
             >
-              <Pencil size={12} />
+              <Pencil size={13} />
             </button>
             {onRemoveFromPlaylist && (
               <button
                 type="button"
                 onClick={onRemoveFromPlaylist}
                 title="Remove from playlist"
+                aria-label={`Remove ${album.title} from playlist`}
                 className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-rose-400"
               >
-                <Trash2 size={12} />
+                <Trash2 size={13} />
               </button>
             )}
           </div>

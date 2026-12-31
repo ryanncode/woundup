@@ -3,19 +3,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   Check,
+  ChevronDown,
   Clock,
   Copy,
   Disc3,
   ExternalLink,
   FileText,
+  Info,
   Layers,
   LayoutGrid,
   Link2,
   List,
+  ListPlus,
+  MoreHorizontal,
   Pencil,
   Play,
   Plus,
@@ -70,17 +73,21 @@ import {
   type ViewMode,
 } from "../types/schema";
 import { buildMissingUrlsPrompt } from "../sync/promptContext";
-import { AlbumCard } from "./AlbumCard";
+import { AlbumCard, ExpandedAlbumDetails } from "./AlbumCard";
 import { MarkdownProse } from "./MarkdownProse";
 import { TagFilterBar } from "./TagFilterBar";
 import {
   ARC_ROLE_LABELS,
+  AlbumArtwork,
   KIND_LABELS,
   PACE_LABELS,
   ROTATION_MODE_META,
   SEASON_LABELS,
   TIER_META,
   TIME_SLOT_LABELS,
+  extractPlainTextPreview,
+  formatRelativePlay,
+  useDialogFocusTrap,
 } from "./shared";
 
 const PLAYLIST_PLAYABILITY_OPTIONS: Array<{
@@ -130,6 +137,7 @@ interface PlaylistViewProps {
     albumId: string,
     playlistId?: string | null,
     subsetAlbumIds?: string[],
+    poolLabel?: string,
   ) => void;
   onQueueNext: (albumId: string) => void;
   onMarkAlbumPlayed?: (albumId: string, playlistId?: string | null) => void;
@@ -260,6 +268,9 @@ export function PlaylistView({
   const [showRefLinks, setShowRefLinks] = useState(false);
   const [copiedMissing, setCopiedMissing] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [confirmClean, setConfirmClean] = useState(false);
   const [selectedSectionState, setSelectedSectionState] = useState<{
     playlistId: string | null;
@@ -267,6 +278,53 @@ export function PlaylistView({
   }>({ playlistId: null, section: null });
   const [showSectionDividers, setShowSectionDividers] = useState(true);
   const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
+  const mobileSheetRef = useRef<HTMLDivElement | null>(null);
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!sortMenuOpen && !moreMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        sortMenuOpen &&
+        sortMenuRef.current &&
+        target &&
+        !sortMenuRef.current.contains(target)
+      ) {
+        setSortMenuOpen(false);
+      }
+      if (
+        moreMenuOpen &&
+        moreMenuRef.current &&
+        target &&
+        !moreMenuRef.current.contains(target)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSortMenuOpen(false);
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [sortMenuOpen, moreMenuOpen]);
   const [dragSession, setDragSession] = useState<
     | {
         mode: "flat";
@@ -569,7 +627,33 @@ export function PlaylistView({
       return;
     }
     const key = `${selectionScope}::${albumId}`;
+    const willOpen = selectedItemKey !== key;
+
+    // Anchor scroll position on desktop List View so collapsing an upper row
+    // never snaps the newly expanded row behind the sticky 48px header.
+    const rowEl =
+      !isMobileViewport && viewMode === "list" && willOpen
+        ? rowElementsRef.current.get(albumId)
+        : null;
+    const prevTop = rowEl ? rowEl.getBoundingClientRect().top : null;
+
     setSelectedItemKey((prev) => (prev === key ? null : key));
+
+    if (prevTop !== null) {
+      window.requestAnimationFrame(() => {
+        const nextEl = rowElementsRef.current.get(albumId);
+        if (!nextEl) return;
+        const nextTop = nextEl.getBoundingClientRect().top;
+        const delta = nextTop - prevTop;
+        if (Math.abs(delta) > 4) {
+          window.scrollBy({ top: delta, behavior: "instant" as ScrollBehavior });
+        }
+        const finalTop = nextEl.getBoundingClientRect().top;
+        if (finalTop < 56) {
+          window.scrollBy({ top: finalTop - 60, behavior: "instant" as ScrollBehavior });
+        }
+      });
+    }
   }
 
   const orphanedAlbums = useMemo(
@@ -830,6 +914,20 @@ export function PlaylistView({
     return albums.filter((a) => !included.has(a.id));
   }, [playlist, albums]);
 
+  const selectedAlbumForSheet = useMemo(() => {
+    if (!isMobileViewport || !selectedItemKey) return null;
+    const prefix = `${selectionScope}::`;
+    if (!selectedItemKey.startsWith(prefix)) return null;
+    const albumId = selectedItemKey.slice(prefix.length);
+    return albumMap.get(albumId) ?? null;
+  }, [isMobileViewport, selectedItemKey, selectionScope, albumMap]);
+
+  useDialogFocusTrap(
+    Boolean(selectedAlbumForSheet),
+    mobileSheetRef,
+    () => setSelectedItemKey(null),
+  );
+
   async function handleCopyMissingUrls() {
     if (unlinkedInView.length === 0) return;
     const text = buildMissingUrlsPrompt(
@@ -1076,227 +1174,302 @@ export function PlaylistView({
         ]
       : [];
 
+  const currentScopeLabel =
+    activeView === "playlist" && playlist
+      ? effectiveSelectedSection !== null
+        ? `${playlist.name} (${selectedSectionLabel})`
+        : isSubFiltered || playlistAlbumFilter.sections.length > 0
+          ? `Filtered ${playlist.name}`
+          : playlist.name
+      : activeView === "dusty"
+        ? "Rediscover"
+        : "All Albums";
+
+  const playlistDescPreview =
+    activeView === "playlist" && playlist?.description
+      ? extractPlainTextPreview(playlist.description)
+      : "";
+
   return (
-    <div className="space-y-5 font-mono">
+    <div className="space-y-3.5 font-sans">
       {/* Header Card */}
       {activeView === "playlist" && playlist ? (
-        <div className="bg-slate-900/95 border border-slate-800 rounded p-5 space-y-4">
-          <div className="space-y-2.5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 flex-wrap min-w-0">
-                <h1 className="text-2xl font-black text-slate-100 uppercase tracking-tight">
-                  {playlist.name}
-                </h1>
-                {playlist.timeSlot && (
-                  <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[10px] text-slate-300 uppercase">
-                    {TIME_SLOT_LABELS[playlist.timeSlot]}
-                  </span>
-                )}
-                {playlist.season && (
-                  <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[10px] text-teal-300 uppercase">
-                    {SEASON_LABELS[playlist.season]}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onEditPlaylist(playlist)}
-                  className="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-white"
-                  title="Edit playlist details"
-                >
-                  <Pencil size={13} />
-                </button>
-                {onDeletePlaylist && (
-                  <button
-                    type="button"
-                    onClick={() => onDeletePlaylist(playlist)}
-                    className="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-700/60"
-                    title="Delete playlist"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={playableCount === 0}
-                  onClick={() => {
-                    const scopeLabel =
-                      effectiveSelectedSection !== null
-                        ? `${playlist.name} (${selectedSectionLabel})`
-                        : isSubFiltered || playlistAlbumFilter.sections.length > 0
-                          ? `Filtered ${playlist.name}`
-                          : playlist.name;
-                    onStartPlaylistRotation(
-                      playlist.id,
-                      undefined,
-                      displayedSubsetIds,
-                      scopeLabel,
-                    );
-                  }}
-                  title={
-                    sessionDurationMinutes && sessionDurationMinutes > 0
-                      ? `Orders a ${formatSessionDurationLabel(sessionDurationMinutes)} block with ${ROTATION_MODE_META[playlist.rotationMode].label} from ${playableCount} playable album${playableCount === 1 ? "" : "s"}, then auto-switches to shuffle`
-                      : `Applies ${ROTATION_MODE_META[playlist.rotationMode].label} to all ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently displayed`
-                  }
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400 shadow-sm"
-                >
-                  <Play size={14} fill="currentColor" />
-                  {effectiveSelectedSection !== null
-                    ? `Rotate ${isSubFiltered ? "Filtered" : "Section"} (${playableCount})`
-                    : isSubFiltered || playlistAlbumFilter.sections.length > 0
-                      ? `Rotate Filtered (${playableCount})`
-                      : playlist.cursorAlbumId
-                        ? `Resume Rotation (${playableCount})`
-                        : `Start Rotation (${playableCount})`}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={playableCount === 0}
-                  onClick={() => {
-                    const playableIds = displayedIds.filter((id) => {
-                      const alb = albumMap.get(id);
-                      return alb ? isAlbumPlayable(alb) : false;
-                    });
-                    const picked = pickRandomAlbumId(
-                      playableIds,
-                      statsMap,
-                      currentAlbumId,
-                    );
-                    if (picked) {
-                      const scopeLabel =
-                        effectiveSelectedSection !== null
-                          ? `${playlist.name} (${selectedSectionLabel})`
-                          : isSubFiltered || playlistAlbumFilter.sections.length > 0
-                            ? `Filtered ${playlist.name}`
-                            : playlist.name;
-                      onStartPlaylistRotation(
-                        playlist.id,
-                        picked,
-                        displayedSubsetIds,
-                        scopeLabel,
-                      );
-                    }
-                  }}
-                  title="Pick a random playable album in the current view (weighted away from recent plays)"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 text-xs font-bold uppercase tracking-wider border border-slate-700"
-                >
-                  <Shuffle size={13} />
-                  Random
-                </button>
-
-                {unaddedAlbumsForPlaylist.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAddExisting((v) => !v)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold uppercase tracking-wider border border-slate-700"
-                  >
-                    <Plus size={13} />
-                    Add Existing
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {playlist.description ? (
-              <div className="w-full">
-                <div
-                  className={
-                    descExpanded
-                      ? ""
-                      : "max-h-28 overflow-hidden relative after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-6 after:bg-gradient-to-t after:from-slate-900/95 after:to-transparent"
-                  }
-                >
-                  <MarkdownProse content={playlist.description} />
-                </div>
-                {(playlist.description.length > 220 ||
-                  playlist.description.split("\n").length > 4) && (
-                  <button
-                    type="button"
-                    onClick={() => setDescExpanded((v) => !v)}
-                    className="mt-1.5 text-xs font-mono text-teal-400 hover:underline"
-                  >
-                    {descExpanded ? "Show less" : "Read full vibe notes"}
-                  </button>
-                )}
-              </div>
-            ) : (
+        <div className="bg-slate-900/95 border border-slate-800 rounded p-3.5 sm:p-4 space-y-2.5">
+          {/* Compact Row 1: Title + Context + Primary Actions */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-100 tracking-tight">
+                {playlist.name}
+              </h1>
+              <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] tabular-nums text-slate-400">
+                {playlistRawAlbums.length}
+              </span>
+              {playlist.timeSlot && (
+                <span className="hidden sm:inline-block px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300">
+                  {TIME_SLOT_LABELS[playlist.timeSlot].split(" (")[0]}
+                </span>
+              )}
+              {playlist.season && (
+                <span className="hidden sm:inline-block px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-teal-300">
+                  {SEASON_LABELS[playlist.season].split(" (")[0]}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => onEditPlaylist(playlist)}
-                className="text-[11px] text-slate-500 hover:text-teal-400 underline underline-offset-4"
+                className="p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-white"
+                title="Edit playlist details"
+                aria-label={`Edit ${playlist.name}`}
               >
-                + Add description
+                <Pencil size={13} />
               </button>
-            )}
+            </div>
 
-            {playlist.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {playlist.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-teal-400"
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={playableCount === 0}
+                onClick={() => {
+                  onStartPlaylistRotation(
+                    playlist.id,
+                    undefined,
+                    displayedSubsetIds,
+                    currentScopeLabel,
+                  );
+                }}
+                title={
+                  sessionDurationMinutes && sessionDurationMinutes > 0
+                    ? playlist.rotationMode === "shuffle"
+                      ? `Shuffles a ${formatSessionDurationLabel(sessionDurationMinutes)} listening block from ${playableCount} playable album${playableCount === 1 ? "" : "s"}, then continues shuffling the remaining pool`
+                      : `Orders a ${formatSessionDurationLabel(sessionDurationMinutes)} block with ${ROTATION_MODE_META[playlist.rotationMode].label} from ${playableCount} playable album${playableCount === 1 ? "" : "s"}, then auto-switches to shuffle`
+                    : `Applies ${ROTATION_MODE_META[playlist.rotationMode].label} to all ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently displayed`
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-semibold border border-teal-400 shadow-sm"
+              >
+                <Play size={13} fill="currentColor" />
+                {effectiveSelectedSection !== null
+                  ? `Play Section (${playableCount})`
+                  : isSubFiltered || playlistAlbumFilter.sections.length > 0
+                    ? `Play Filtered (${playableCount})`
+                    : playlist.cursorAlbumId
+                      ? `Resume Rotation (${playableCount})`
+                      : `Play Rotation (${playableCount})`}
+              </button>
+
+              <button
+                type="button"
+                disabled={playableCount === 0}
+                onClick={() => {
+                  const playableIds = displayedIds.filter((id) => {
+                    const alb = albumMap.get(id);
+                    return alb ? isAlbumPlayable(alb) : false;
+                  });
+                  const picked = pickRandomAlbumId(
+                    playableIds,
+                    statsMap,
+                    currentAlbumId,
+                  );
+                  if (picked) {
+                    onStartPlaylistRotation(
+                      playlist.id,
+                      picked,
+                      displayedSubsetIds,
+                      currentScopeLabel,
+                    );
+                  }
+                }}
+                title="Pick a random playable album in the current view (weighted away from recent plays)"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 text-xs font-semibold border border-slate-700"
+              >
+                <Shuffle size={13} />
+                Random
+              </button>
+
+              {/* Overflow menu for secondary playlist actions */}
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  aria-expanded={moreMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="More playlist actions"
+                  title="More playlist actions"
+                  className="min-w-9 min-h-9 inline-flex items-center justify-center px-2 py-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white"
+                >
+                  <MoreHorizontal size={15} />
+                </button>
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-48 rounded-md bg-slate-950 border border-slate-700 shadow-2xl py-1 z-30 text-xs"
                   >
-                    #{tag}
-                  </span>
-                ))}
+                    {unaddedAlbumsForPlaylist.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowAddExisting((v) => !v);
+                          setMoreMenuOpen(false);
+                        }}
+                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-slate-200 hover:bg-slate-800"
+                      >
+                        <Plus size={13} className="text-teal-400" />
+                        Add Existing Album
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onEditPlaylist(playlist);
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-center gap-2 text-slate-200 hover:bg-slate-800"
+                    >
+                      <Pencil size={13} className="text-slate-400" />
+                      Edit Playlist &amp; YAML
+                    </button>
+                    {playlist.referenceLinks &&
+                      playlist.referenceLinks.length > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowRefLinks((v) => !v);
+                            setMoreMenuOpen(false);
+                          }}
+                          className="w-full px-3 py-2 text-left flex items-center gap-2 text-slate-200 hover:bg-slate-800"
+                        >
+                          <ExternalLink size={13} className="text-slate-400" />
+                          Reference Links ({playlist.referenceLinks.length})
+                        </button>
+                      )}
+                    {onDeletePlaylist && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onDeletePlaylist(playlist);
+                        }}
+                        className="w-full px-3 py-2 text-left flex items-center gap-2 text-rose-300 hover:bg-rose-950/60"
+                      >
+                        <Trash2 size={13} />
+                        Delete Playlist
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
+            </div>
           </div>
 
-          {/* Playlist Toolbar */}
-          <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="text-[11px] text-slate-500 uppercase">
-                Rotation:
-              </label>
-              <select
-                value={playlist.rotationMode}
-                onChange={(e) =>
-                  onUpdatePlaylistMode(
-                    playlist.id,
-                    e.target.value as RotationMode,
-                  )
-                }
-                className="bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-teal-500"
-              >
-                {(
-                  Object.keys(ROTATION_MODE_META) as Array<RotationMode>
-                ).map((mode) => (
-                  <option key={mode} value={mode}>
-                    {ROTATION_MODE_META[mode].label}
-                  </option>
-                ))}
-              </select>
+          {/* Compact 1-Line Summary + On-Demand Vibe Notes & Tags Disclosure */}
+          {(playlist.description || playlist.tags.length > 0) && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <p className="text-xs text-slate-400 truncate min-w-0">
+                  {playlistDescPreview ||
+                    `${playlist.tags.slice(0, 4).map((t) => `#${t}`).join(" ")}`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setDescExpanded((v) => !v)}
+                  aria-expanded={descExpanded}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-teal-300 shrink-0"
+                >
+                  <Info size={12} />
+                  <span>{descExpanded ? "Hide Notes" : "Notes & Tags"}</span>
+                </button>
+              </div>
 
-              <label
-                htmlFor="playlist-session-duration"
-                className="text-[11px] text-slate-500 uppercase ml-1"
-              >
-                Session:
-              </label>
-              <select
-                id="playlist-session-duration"
-                value={sessionDurationMinutes === null ? "full" : String(sessionDurationMinutes)}
-                onChange={(e) =>
-                  onChangeSessionDuration(
-                    e.target.value === "full" ? null : Number(e.target.value),
-                  )
-                }
-                title="Target length for the ordered listening block. When it ends, an alert appears at the top and playback switches to shuffle from this view."
-                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-teal-500"
-              >
-                {SESSION_DURATION_OPTIONS.map((opt) => (
-                  <option
-                    key={opt.label}
-                    value={opt.minutes === null ? "full" : String(opt.minutes)}
-                  >
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              {descExpanded && (
+                <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+                  {playlist.description && (
+                    <MarkdownProse content={playlist.description} />
+                  )}
+                  {playlist.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {playlist.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-teal-400"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Single-Row Compact Listening Toolbar */}
+          <div className="pt-2.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <div className="inline-flex items-center gap-1.5">
+                <label
+                  htmlFor="playlist-rotation-mode"
+                  className="text-[11px] text-slate-400 font-medium"
+                >
+                  Mode
+                </label>
+                <select
+                  id="playlist-rotation-mode"
+                  name="playlistRotationMode"
+                  value={playlist.rotationMode}
+                  onChange={(e) =>
+                    onUpdatePlaylistMode(
+                      playlist.id,
+                      e.target.value as RotationMode,
+                    )
+                  }
+                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-teal-500 max-w-44 sm:max-w-none"
+                >
+                  {(
+                    Object.keys(ROTATION_MODE_META) as Array<RotationMode>
+                  ).map((mode) => (
+                    <option key={mode} value={mode}>
+                      {ROTATION_MODE_META[mode].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5">
+                <label
+                  htmlFor="playlist-session-duration"
+                  className="text-[11px] text-slate-400 font-medium"
+                >
+                  Session
+                </label>
+                <select
+                  id="playlist-session-duration"
+                  name="playlistSessionDuration"
+                  value={
+                    sessionDurationMinutes === null
+                      ? "full"
+                      : String(sessionDurationMinutes)
+                  }
+                  onChange={(e) =>
+                    onChangeSessionDuration(
+                      e.target.value === "full" ? null : Number(e.target.value),
+                    )
+                  }
+                  title="Target length for the ordered listening block. When it ends, an alert appears at the top and playback switches to shuffle from this view."
+                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 focus:outline-none focus:border-teal-500"
+                >
+                  {SESSION_DURATION_OPTIONS.map((opt) => (
+                    <option
+                      key={opt.label}
+                      value={opt.minutes === null ? "full" : String(opt.minutes)}
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               {playlist.rotationMode === "shuffle" &&
                 shuffleCyclePlayedCount > 0 &&
@@ -1305,7 +1478,7 @@ export function PlaylistView({
                     type="button"
                     onClick={() => onResetShuffleCycle(playlist.id)}
                     title="Albums already played in the current full-cycle shuffle (persisted across reloads). Click to reset cycle."
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-teal-300"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 font-mono text-[11px] text-teal-300"
                   >
                     <RotateCcw size={11} />
                     Cycle {shuffleCyclePlayedCount}
@@ -1318,27 +1491,68 @@ export function PlaylistView({
               <button
                 type="button"
                 onClick={() => setPlaylistFiltersOpen((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
+                aria-expanded={playlistFiltersOpen}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition-colors ${
                   playlistFiltersOpen || isSubFiltered
                     ? "bg-slate-800 border-teal-500/60 text-teal-300"
                     : "bg-slate-950 border-slate-700 text-slate-300 hover:text-white"
                 }`}
               >
                 <SlidersHorizontal size={12} />
-                Filter Part
-                {isSubFiltered ? ` (${activeSubFilterCount})` : ""}
+                Filter{isSubFiltered ? ` (${activeSubFilterCount})` : ""}
               </button>
 
-              {isPlaylistFiltered && (
+              {/* Sort & Save Popover (replaces 7 permanently-exposed mutation buttons & works on all widths) */}
+              <div ref={sortMenuRef} className="relative">
                 <button
                   type="button"
-                  onClick={returnToFullPlaylist}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-950 hover:bg-teal-900 border border-teal-500/70 text-[11px] font-bold uppercase text-teal-200"
+                  onClick={() => setSortMenuOpen((v) => !v)}
+                  aria-expanded={sortMenuOpen}
+                  aria-haspopup="menu"
+                  title="Permanently reorder and save album order in this playlist"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-300 hover:text-white"
                 >
-                  <RotateCcw size={11} />
-                  Full Playlist ({playlistRawAlbums.length})
+                  <ArrowUpDown size={12} />
+                  <span>Sort &amp; Save</span>
+                  <ChevronDown size={12} className="text-slate-500" />
                 </button>
-              )}
+                {sortMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 mt-1.5 w-52 rounded-md bg-slate-950 border border-slate-700 shadow-2xl py-1 z-30 text-xs"
+                  >
+                    <div className="px-3 py-1.5 text-[11px] text-slate-500 border-b border-slate-800">
+                      Saves new order to playlist
+                    </div>
+                    {(
+                      [
+                        ["energy-arc", "Energy Arc (Warm-Up → Peak)", true],
+                        ["sonic-drift", "Sonic & Lineage Drift", true],
+                        ["chronological", "Chronological (Year)", false],
+                        ["dusty", "Longest Unplayed First", false],
+                        ["least-played", "Least Played First", false],
+                        ["alpha", "Alphabetical (A–Z)", false],
+                        ["shuffle", "Random Shuffle Order", false],
+                      ] as const
+                    ).map(([strat, label, accent]) => (
+                      <button
+                        key={strat}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onReorderPlaylist(playlist.id, strat);
+                          setSortMenuOpen(false);
+                        }}
+                        className={`w-full px-3 py-2 text-left hover:bg-slate-800 transition-colors ${
+                          accent ? "text-teal-300" : "text-slate-200"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {unlinkedInView.length > 0 && (
                 <button
@@ -1350,7 +1564,7 @@ export function PlaylistView({
                         prev.playability === "unlinked" ? "all" : "unlinked",
                     }))
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-bold uppercase ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium ${
                     playlistAlbumFilter.playability === "unlinked"
                       ? "bg-amber-950 border-amber-500 text-amber-200"
                       : "bg-slate-950 border-slate-700 text-amber-300 hover:border-amber-500/60"
@@ -1365,91 +1579,25 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={handleCopyMissingUrls}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300"
                   title="Copy unlinked artist/album list for AI or IDE"
                 >
                   {copiedMissing ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedMissing ? "Copied List" : "Copy Missing"}
+                  {copiedMissing ? "Copied" : "Copy Missing"}
                 </button>
               )}
-
-              {playlist.referenceLinks && playlist.referenceLinks.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowRefLinks((v) => !v)}
-                  className="px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-400"
-                >
-                  Refs ({playlist.referenceLinks.length})
-                </button>
-              )}
-
-              <div className="hidden xl:flex items-center gap-1 ml-2 text-[11px] text-slate-500">
-                <ArrowUpDown size={12} />
-                <span>Sort &amp; Save:</span>
-                <button
-                  type="button"
-                  onClick={() => onReorderPlaylist(playlist.id, "energy-arc")}
-                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-teal-500/60 text-teal-300"
-                  title="Warm-up -> Peak -> Cool-down by energy & arc roles"
-                >
-                  Arc
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReorderPlaylist(playlist.id, "sonic-drift")}
-                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-teal-500/60 text-teal-300"
-                  title="Chain neighboring textures, energy, labels, producers & influences"
-                >
-                  Drift
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReorderPlaylist(playlist.id, "chronological")}
-                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
-                  title="Sort chronologically by release year"
-                >
-                  Year
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReorderPlaylist(playlist.id, "dusty")}
-                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
-                >
-                  Unplayed
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReorderPlaylist(playlist.id, "least-played")}
-                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
-                >
-                  Least Played
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReorderPlaylist(playlist.id, "alpha")}
-                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
-                >
-                  A–Z
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReorderPlaylist(playlist.id, "shuffle")}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
-                >
-                  <Shuffle size={10} />
-                  Mix
-                </button>
-              </div>
             </div>
 
-            <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800">
+            <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800 shrink-0">
               <button
                 type="button"
                 onClick={() => onChangeViewMode("grid")}
+                aria-label="Grid view"
+                aria-pressed={viewMode === "grid"}
                 className={`p-1.5 rounded ${
                   viewMode === "grid"
                     ? "bg-slate-800 text-teal-400"
-                    : "text-slate-500 hover:text-white"
+                    : "text-slate-400 hover:text-white"
                 }`}
                 title="Grid view"
               >
@@ -1458,10 +1606,12 @@ export function PlaylistView({
               <button
                 type="button"
                 onClick={() => onChangeViewMode("list")}
+                aria-label="List view"
+                aria-pressed={viewMode === "list"}
                 className={`p-1.5 rounded ${
                   viewMode === "list"
                     ? "bg-slate-800 text-teal-400"
-                    : "text-slate-500 hover:text-white"
+                    : "text-slate-400 hover:text-white"
                 }`}
                 title="Ordered list view"
               >
@@ -1471,14 +1621,22 @@ export function PlaylistView({
           </div>
 
           {playlistFiltersOpen && (
-            <div className="p-4 rounded bg-slate-950/90 border border-slate-800 space-y-3 text-xs">
+            <div className="p-3.5 rounded bg-slate-950/90 border border-slate-800 space-y-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative flex-1 min-w-52">
+                  <label
+                    htmlFor="playlist-album-filter-search"
+                    className="sr-only"
+                  >
+                    Filter albums in playlist
+                  </label>
                   <Search
                     size={13}
-                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none"
                   />
                   <input
+                    id="playlist-album-filter-search"
+                    name="playlistAlbumFilterSearch"
                     type="text"
                     value={playlistAlbumFilter.searchText}
                     onChange={(e) =>
@@ -1487,8 +1645,8 @@ export function PlaylistView({
                         searchText: e.target.value,
                       }))
                     }
-                    placeholder="Filter albums, artists, notes, or subsections..."
-                    className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded pl-8 pr-7 py-1.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none"
+                    placeholder="Filter albums, artists, or notes..."
+                    className="w-full bg-slate-900 border border-slate-800 focus:border-teal-500 rounded pl-8 pr-7 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
                   />
                   {playlistAlbumFilter.searchText && (
                     <button
@@ -1500,31 +1658,29 @@ export function PlaylistView({
                         }))
                       }
                       aria-label="Clear album search"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                     >
-                      <X size={12} />
+                      <X size={13} />
                     </button>
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={returnToFullPlaylist}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-[11px] font-bold uppercase transition-colors ${
-                    !isPlaylistFiltered
-                      ? "bg-teal-950/80 border-teal-500 text-teal-200"
-                      : "bg-slate-900 border-slate-700 text-slate-300 hover:border-teal-500/60"
-                  }`}
-                >
-                  <RotateCcw size={11} />
-                  Full Playlist ({playlistRawAlbums.length})
-                </button>
+                {isSubFiltered && (
+                  <button
+                    type="button"
+                    onClick={resetPlaylistAlbumFilters}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-teal-500/70 bg-teal-950/70 text-teal-200 text-xs font-semibold hover:bg-teal-900/70"
+                  >
+                    <RotateCcw size={12} />
+                    Clear Filters
+                  </button>
+                )}
               </div>
 
-              {effectiveSelectedSection !== null ? (
-                <div className="px-3 py-1.5 rounded bg-slate-900 border border-teal-500/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-teal-200">
+              {effectiveSelectedSection !== null && (
+                <div className="px-3 py-1.5 rounded bg-slate-900 border border-teal-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-200">
                   <span>
-                    Filters below apply only inside{" "}
+                    Filtering inside{" "}
                     <strong>
                       {effectiveSelectedSection === BACK_CATALOGUE_SECTION
                         ? BACK_CATALOGUE_LABEL
@@ -1536,73 +1692,11 @@ export function PlaylistView({
                   <button
                     type="button"
                     onClick={() => setSelectedSection(null)}
-                    className="font-bold uppercase text-teal-300 hover:text-white underline underline-offset-2"
+                    className="font-semibold text-teal-300 hover:text-white underline underline-offset-2"
                   >
-                    Switch to Full Playlist
+                    All Sections
                   </button>
                 </div>
-              ) : (
-                (playlistSectionFacets.length > 0 ||
-                  playlistGroupedAll.backCatalogueCount > 0) && (
-                  <div className="space-y-1.5">
-                    <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
-                      Subsections ({playlistSectionFacets.length})
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {playlistSectionFacets.map((sec) => {
-                        const active = playlistAlbumFilter.sections.includes(
-                          sec.section,
-                        );
-                        return (
-                          <button
-                            key={sec.section}
-                            type="button"
-                            onClick={() =>
-                              setPlaylistAlbumFilter((prev) => ({
-                                ...prev,
-                                sections: toggleFilterValue(
-                                  prev.sections,
-                                  sec.section,
-                                ),
-                              }))
-                            }
-                            className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
-                              active
-                                ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
-                                : "bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600"
-                            }`}
-                          >
-                            § {sec.section} ({sec.count})
-                          </button>
-                        );
-                      })}
-                      {playlistGroupedAll.backCatalogueCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPlaylistAlbumFilter((prev) => ({
-                              ...prev,
-                              sections: toggleFilterValue(
-                                prev.sections,
-                                BACK_CATALOGUE_SECTION,
-                              ),
-                            }))
-                          }
-                          className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
-                            playlistAlbumFilter.sections.includes(
-                              BACK_CATALOGUE_SECTION,
-                            )
-                              ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
-                              : "bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600"
-                          }`}
-                        >
-                          {BACK_CATALOGUE_LABEL} (
-                          {playlistGroupedAll.backCatalogueCount})
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )
               )}
 
               <div className="flex flex-wrap gap-4">
@@ -2033,12 +2127,13 @@ export function PlaylistView({
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="library-session-duration"
-                  className="text-[11px] text-slate-500 uppercase"
+                  className="text-[11px] text-slate-400 font-medium"
                 >
-                  Session:
+                  Session
                 </label>
                 <select
                   id="library-session-duration"
+                  name="librarySessionDuration"
                   value={sessionDurationMinutes === null ? "full" : String(sessionDurationMinutes)}
                   onChange={(e) =>
                     onChangeSessionDuration(
@@ -2046,7 +2141,7 @@ export function PlaylistView({
                     )
                   }
                   title="Target length for the ordered listening block. When it ends, an alert appears at the top and playback switches to shuffle from this view."
-                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-teal-500"
+                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 font-mono text-xs text-slate-200 focus:outline-none focus:border-teal-500"
                 >
                   {SESSION_DURATION_OPTIONS.map((opt) => (
                     <option
@@ -2074,7 +2169,7 @@ export function PlaylistView({
                     ? `Orders a ${formatSessionDurationLabel(sessionDurationMinutes)} block from ${playableCount} playable album${playableCount === 1 ? "" : "s"}, then auto-switches to shuffle`
                     : `Rotates all ${playableCount} playable album${playableCount === 1 ? "" : "s"} currently shown`
                 }
-                className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-bold uppercase tracking-wider border border-teal-400"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 disabled:opacity-40 text-white text-xs font-semibold border border-teal-400"
               >
                 <Play size={14} fill="currentColor" />
                 Rotate Playable ({playableCount})
@@ -2084,10 +2179,13 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={() => onChangeViewMode("grid")}
+                  aria-label="Grid view"
+                  aria-pressed={viewMode === "grid"}
+                  title="Grid view"
                   className={`p-1.5 rounded ${
                     viewMode === "grid"
                       ? "bg-slate-800 text-teal-400"
-                      : "text-slate-500 hover:text-white"
+                      : "text-slate-400 hover:text-white"
                   }`}
                 >
                   <LayoutGrid size={14} />
@@ -2095,10 +2193,13 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={() => onChangeViewMode("list")}
+                  aria-label="List view"
+                  aria-pressed={viewMode === "list"}
+                  title="Ordered list view"
                   className={`p-1.5 rounded ${
                     viewMode === "list"
                       ? "bg-slate-800 text-teal-400"
-                      : "text-slate-500 hover:text-white"
+                      : "text-slate-400 hover:text-white"
                   }`}
                 >
                   <List size={14} />
@@ -2158,13 +2259,16 @@ export function PlaylistView({
         </div>
       )}
 
-      {/* Sub Section Bar & Active Section Banner */}
+      {/* Single-Row Horizontal Scrollable Sub Section Strip */}
       {activeView === "playlist" &&
         playlist &&
         hasAnySectionsOrBackCatalogue && (
-          <div className="space-y-2.5">
-            <div className="bg-slate-900/90 border border-slate-800 rounded px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <div className="space-y-2">
+            <div className="bg-slate-900/90 border border-slate-800 rounded px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+              <div
+                aria-label="Playlist subsections"
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 flex-1 py-0.5"
+              >
                 <button
                   type="button"
                   onClick={() => {
@@ -2174,13 +2278,13 @@ export function PlaylistView({
                       sections: [],
                     }));
                   }}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
+                  className={`px-2.5 py-1 rounded border text-xs font-semibold shrink-0 transition-colors ${
                     effectiveSelectedSection === null
                       ? "bg-teal-950 border-teal-500 text-teal-200"
                       : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white"
                   }`}
                 >
-                  Full Playlist ({playlistRawAlbums.length})
+                  All ({playlistRawAlbums.length})
                 </button>
 
                 {playlistSectionFacets.map((sec) => {
@@ -2196,13 +2300,16 @@ export function PlaylistView({
                         }));
                         setSelectedSection(active ? null : sec.section);
                       }}
-                      className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
+                      className={`px-2.5 py-1 rounded border text-xs shrink-0 transition-colors ${
                         active
-                          ? "bg-teal-950 border-teal-500 text-teal-200 font-bold"
+                          ? "bg-teal-950 border-teal-500 text-teal-200 font-semibold"
                           : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white"
                       }`}
                     >
-                      § {sec.section} ({sec.count})
+                      {sec.section}{" "}
+                      <span className="font-mono text-[11px] opacity-75">
+                        ({sec.count})
+                      </span>
                     </button>
                   );
                 })}
@@ -2222,14 +2329,16 @@ export function PlaylistView({
                           : BACK_CATALOGUE_SECTION,
                       );
                     }}
-                    className={`px-2.5 py-1 rounded border text-[11px] transition-colors ${
+                    className={`px-2.5 py-1 rounded border text-xs shrink-0 transition-colors ${
                       effectiveSelectedSection === BACK_CATALOGUE_SECTION
-                        ? "bg-amber-950/80 border-amber-500 text-amber-200 font-bold"
+                        ? "bg-amber-950/80 border-amber-500 text-amber-200 font-semibold"
                         : "bg-slate-950 border-slate-800 text-slate-400 hover:border-amber-500/50 hover:text-amber-200"
                     }`}
                   >
-                    {BACK_CATALOGUE_LABEL} (
-                    {playlistGroupedAll.backCatalogueCount})
+                    {BACK_CATALOGUE_LABEL}{" "}
+                    <span className="font-mono text-[11px] opacity-75">
+                      ({playlistGroupedAll.backCatalogueCount})
+                    </span>
                   </button>
                 )}
               </div>
@@ -2238,10 +2347,10 @@ export function PlaylistView({
                 <button
                   type="button"
                   onClick={() => setShowSectionDividers((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-bold uppercase shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium shrink-0 transition-colors ${
                     !showSectionDividers
                       ? "bg-slate-800 border-teal-500/60 text-teal-300"
-                      : "bg-slate-950 border-slate-700 text-slate-300 hover:text-white"
+                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
                   }`}
                   title={
                     showSectionDividers
@@ -2250,41 +2359,33 @@ export function PlaylistView({
                   }
                 >
                   <Layers size={12} />
-                  {showSectionDividers ? "Hide Dividers" : "Show Dividers"}
+                  <span className="hidden sm:inline">
+                    {showSectionDividers ? "Dividers" : "Flat"}
+                  </span>
                 </button>
               )}
             </div>
 
             {effectiveSelectedSection !== null && (
-              <div className="bg-slate-900 border border-teal-700/50 rounded px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSection(null)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold uppercase text-slate-200 shrink-0"
+              <div className="bg-slate-900 border border-teal-700/50 rounded px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-baseline gap-2 min-w-0">
+                  <span
+                    className={`text-sm font-bold truncate ${
+                      effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                        ? "text-amber-200"
+                        : "text-teal-200"
+                    }`}
                   >
-                    <ArrowLeft size={12} />
-                    Full Playlist ({playlistRawAlbums.length})
-                  </button>
-                  <div className="flex flex-wrap items-baseline gap-2 min-w-0">
-                    <span
-                      className={`text-sm font-black uppercase tracking-tight truncate ${
-                        effectiveSelectedSection === BACK_CATALOGUE_SECTION
-                          ? "text-amber-200"
-                          : "text-teal-200"
-                      }`}
-                    >
-                      {effectiveSelectedSection === BACK_CATALOGUE_SECTION
-                        ? BACK_CATALOGUE_LABEL
-                        : `§ ${selectedSectionLabel}`}
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {isSubFiltered
-                        ? `${displayedIds.length} of ${sectionScopedAlbums.length} shown`
-                        : `${sectionScopedAlbums.length} album${sectionScopedAlbums.length === 1 ? "" : "s"}`}{" "}
-                      · {playableCount} playable
-                    </span>
-                  </div>
+                    {effectiveSelectedSection === BACK_CATALOGUE_SECTION
+                      ? BACK_CATALOGUE_LABEL
+                      : selectedSectionLabel}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {isSubFiltered
+                      ? `${displayedIds.length}/${sectionScopedAlbums.length}`
+                      : `${sectionScopedAlbums.length} album${sectionScopedAlbums.length === 1 ? "" : "s"}`}{" "}
+                    · {playableCount} playable
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -2301,7 +2402,7 @@ export function PlaylistView({
                     }
                     title={`Play ${playableCount} playable album${playableCount === 1 ? "" : "s"} in ${selectedSectionLabel} (${ROTATION_MODE_META[playlist.rotationMode].label})`}
                     aria-label={`Play ${selectedSectionLabel}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-[11px] font-bold uppercase text-white disabled:opacity-35 disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-xs font-semibold text-white disabled:opacity-35 disabled:cursor-not-allowed"
                   >
                     <Play size={11} fill="currentColor" />
                     Play
@@ -2320,7 +2421,7 @@ export function PlaylistView({
                         }
                         title="Move sub section up"
                         aria-label={`Move ${selectedSectionLabel} up`}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
                       >
                         <ArrowUp size={12} />
                         Up
@@ -2340,14 +2441,14 @@ export function PlaylistView({
                         }
                         title="Move sub section down"
                         aria-label={`Move ${selectedSectionLabel} down`}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
                       >
                         <ArrowDown size={12} />
                         Down
                       </button>
                     </>
                   ) : (
-                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] uppercase tracking-wider text-slate-500">
+                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-500">
                       Always Last
                     </span>
                   )}
@@ -2395,9 +2496,9 @@ export function PlaylistView({
             <button
               type="button"
               onClick={() => setSelectedSection(null)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold uppercase"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold"
             >
-              <ArrowLeft size={13} />
+              <RotateCcw size={13} />
               Show Full Playlist ({playlistRawAlbums.length})
             </button>
           ) : isPlaylistFiltered ? (
@@ -2645,7 +2746,7 @@ export function PlaylistView({
                     className={
                       viewMode === "list"
                         ? "space-y-1"
-                        : "grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4"
+                        : "grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-4 items-start"
                     }
                   >
                     {orderedItems.map((album, idx) => {
@@ -2665,6 +2766,7 @@ export function PlaylistView({
                           isCurrent={currentAlbumId === album.id}
                           isPlaying={isPlaying && currentAlbumId === album.id}
                           isSelected={selectedItemKey === itemKey}
+                          inlineExpand={!isMobileViewport}
                           isDragging={isDraggingRow}
                           onToggleSelect={() => toggleSelectedAlbum(album.id)}
                           rowRef={
@@ -2764,7 +2866,10 @@ export function PlaylistView({
                             onPlayAlbum(
                               album.id,
                               activeView === "playlist" ? playlist?.id : null,
-                              displayedSubsetIds,
+                              activeView === "playlist"
+                                ? displayedSubsetIds
+                                : displayedIds,
+                              currentScopeLabel,
                             )
                           }
                           onQueueNext={() => onQueueNext(album.id)}
@@ -2928,6 +3033,278 @@ export function PlaylistView({
           })}
         </div>
       )}
+
+      {/* Mobile Bottom Sheet for Album Details (< 640px) */}
+      {selectedAlbumForSheet && (() => {
+        const sheetAlbum = selectedAlbumForSheet;
+        const sheetPlayable = isAlbumPlayable(sheetAlbum);
+        const sheetStats = statsMap.get(sheetAlbum.id);
+        const sheetPlayLabel = formatRelativePlay(
+          sheetStats?.lastPlayedAt,
+          sheetStats?.daysSinceLastPlay,
+        );
+        const sheetSafeUrl = sanitizeHttpUrl(sheetAlbum.sourceUrl);
+        const sheetTier = playlist?.albumTiers?.[sheetAlbum.id] ?? "medium";
+        const sheetIdx =
+          activeView === "playlist" && playlist && allowFlatReorder
+            ? displayedIds.indexOf(sheetAlbum.id)
+            : -1;
+        const sheetInOrder = sheetIdx !== -1;
+
+        return (
+          <div
+            className="fixed inset-0 z-[58] bg-black/75 flex items-end sm:hidden"
+            onClick={() => setSelectedItemKey(null)}
+          >
+            <div
+              ref={mobileSheetRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mobile-album-sheet-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-h-[82dvh] bg-slate-900 border-t-2 border-slate-700 rounded-t-2xl shadow-2xl flex flex-col font-sans pb-[env(safe-area-inset-bottom)] focus:outline-none"
+            >
+              <div className="w-10 h-1 bg-slate-700 rounded-full mx-auto mt-2.5 shrink-0" />
+              <div className="px-4 py-3 border-b border-slate-800 flex items-start justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <AlbumArtwork
+                    coverUrl={sheetAlbum.coverUrl}
+                    title={sheetAlbum.title}
+                    artist={sheetAlbum.artist}
+                    size="thumb"
+                    className="w-12 h-12 rounded shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <h2
+                      id="mobile-album-sheet-title"
+                      className="text-base font-bold text-slate-100 leading-snug break-words"
+                    >
+                      {sheetAlbum.title}
+                    </h2>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      {sheetAlbum.artist}
+                      {sheetAlbum.year ? ` · ${sheetAlbum.year}` : ""}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedItemKey(null)}
+                  aria-label="Close album details"
+                  className="min-w-10 min-h-10 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {sheetPlayable && (
+                <div className="px-4 py-2.5 border-b border-slate-800 flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPlayAlbum(
+                        sheetAlbum.id,
+                        activeView === "playlist" ? playlist?.id : null,
+                        activeView === "playlist"
+                          ? displayedSubsetIds
+                          : displayedIds,
+                        currentScopeLabel,
+                      );
+                      setSelectedItemKey(null);
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded bg-teal-700 hover:bg-teal-600 text-white text-xs font-semibold border border-teal-400"
+                  >
+                    <Play size={14} fill="currentColor" />
+                    Play in Rotation
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onQueueNext(sheetAlbum.id);
+                      setSelectedItemKey(null);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3.5 rounded bg-slate-800 hover:bg-slate-700 text-teal-300 text-xs font-semibold border border-slate-700"
+                  >
+                    <ListPlus size={14} />
+                    Queue Next
+                  </button>
+                </div>
+              )}
+
+              <div className="px-4 py-3 overflow-y-auto flex-1">
+                <ExpandedAlbumDetails
+                  album={sheetAlbum}
+                  playable={sheetPlayable}
+                  playLabel={sheetPlayLabel}
+                  stats={sheetStats}
+                  sections={
+                    activeView === "playlist"
+                      ? playlist?.albumSections?.[sheetAlbum.id]
+                      : undefined
+                  }
+                  availableSections={
+                    activeView === "playlist" && playlist
+                      ? playlistOrderedSections
+                      : undefined
+                  }
+                  primarySection={
+                    activeView === "playlist" && playlist
+                      ? getAlbumPrimarySection(
+                          sheetAlbum.id,
+                          playlist,
+                          playlistOrderedSections,
+                        )
+                      : undefined
+                  }
+                  arcRole={
+                    activeView === "playlist"
+                      ? playlist?.albumRoles?.[sheetAlbum.id]
+                      : undefined
+                  }
+                  axes={
+                    activeView === "playlist"
+                      ? playlist?.albumAxes?.[sheetAlbum.id]
+                      : undefined
+                  }
+                  safeSourceUrl={sheetSafeUrl}
+                  isPlaylistOrderMode={sheetInOrder}
+                  canMoveUp={sheetInOrder && sheetIdx > 0}
+                  canMoveDown={
+                    sheetInOrder && sheetIdx < displayedIds.length - 1
+                  }
+                  tier={sheetTier}
+                  showTierControl={activeView === "playlist" && Boolean(playlist)}
+                  showRowControls
+                  onCycleTier={
+                    playlist
+                      ? () =>
+                          onSetPlaylistAlbumTier(
+                            playlist.id,
+                            sheetAlbum.id,
+                            TIER_META[sheetTier].next,
+                          )
+                      : undefined
+                  }
+                  onChangeArcRole={
+                    playlist && onSetPlaylistAlbumRole
+                      ? (role) =>
+                          onSetPlaylistAlbumRole(
+                            playlist.id,
+                            sheetAlbum.id,
+                            role,
+                          )
+                      : undefined
+                  }
+                  onChangeSection={
+                    activeView === "playlist" &&
+                    playlist &&
+                    onSetPlaylistAlbumSection
+                      ? (sec) =>
+                          onSetPlaylistAlbumSection(
+                            playlist.id,
+                            sheetAlbum.id,
+                            sec,
+                          )
+                      : undefined
+                  }
+                  onSectionClick={
+                    activeView === "playlist"
+                      ? (sec) => {
+                          setPlaylistAlbumFilter((prev) => ({
+                            ...prev,
+                            sections: [],
+                          }));
+                          setSelectedSection((prev) =>
+                            prev === sec ? null : sec,
+                          );
+                          setSelectedItemKey(null);
+                        }
+                      : undefined
+                  }
+                  onTagClick={(tag) => {
+                    if (activeView === "playlist") {
+                      setPlaylistAlbumFilter((prev) => ({
+                        ...prev,
+                        tags: toggleFilterValue(prev.tags, tag),
+                      }));
+                    } else {
+                      onCycleTag(tag, "includeAll");
+                    }
+                    setSelectedItemKey(null);
+                  }}
+                  onMoveUp={
+                    playlist && sheetInOrder
+                      ? () =>
+                          moveItemInScope(
+                            displayedIds,
+                            effectiveSelectedSection ?? "flat",
+                            sheetIdx,
+                            sheetIdx - 1,
+                          )
+                      : undefined
+                  }
+                  onMoveDown={
+                    playlist && sheetInOrder
+                      ? () =>
+                          moveItemInScope(
+                            displayedIds,
+                            effectiveSelectedSection ?? "flat",
+                            sheetIdx,
+                            sheetIdx + 1,
+                          )
+                      : undefined
+                  }
+                  onMoveTop={
+                    playlist && sheetInOrder
+                      ? () =>
+                          moveItemToScopeEdge(
+                            displayedIds,
+                            effectiveSelectedSection ?? "flat",
+                            sheetAlbum.id,
+                            "top",
+                          )
+                      : undefined
+                  }
+                  onMoveBottom={
+                    playlist && sheetInOrder
+                      ? () =>
+                          moveItemToScopeEdge(
+                            displayedIds,
+                            effectiveSelectedSection ?? "flat",
+                            sheetAlbum.id,
+                            "bottom",
+                          )
+                      : undefined
+                  }
+                  onEdit={() => {
+                    setSelectedItemKey(null);
+                    onEditAlbum(sheetAlbum);
+                  }}
+                  onMarkPlayed={
+                    onMarkAlbumPlayed
+                      ? () =>
+                          onMarkAlbumPlayed(
+                            sheetAlbum.id,
+                            activeView === "playlist" ? playlist?.id : null,
+                          )
+                      : undefined
+                  }
+                  onRemoveFromPlaylist={
+                    playlist
+                      ? () => {
+                          onRemoveFromPlaylist(playlist.id, sheetAlbum.id);
+                          setSelectedItemKey(null);
+                        }
+                      : undefined
+                  }
+                  onLinkYouTubeUrl={onLinkYouTubeUrl}
+                />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

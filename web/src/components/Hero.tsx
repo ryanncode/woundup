@@ -10,8 +10,10 @@ export function Hero() {
           <span className="text-teal-500">Seamlessly queued.</span>
         </h1>
         
-        <p className="text-sm md:text-base text-slate-400 mb-10 max-w-2xl mx-auto font-mono leading-relaxed">
-          Wound Up uses semantic AI and vector search to analyze the sound and trajectory of recorded DJ sets, automatically pulling up the exact right stream so the music never stops.
+        <p className="text-sm md:text-base text-slate-300 mb-10 max-w-2xl mx-auto leading-relaxed">
+          Wound Up uses semantic AI and vector search to route recorded DJ sets with Vici, and includes a local-first{" "}
+          <span className="text-teal-300 font-semibold">Album Rotation</span>{" "}
+          player for organizing full-album playlists, energy arcs, and uninterrupted listening sessions.
         </p>
         
         <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-4">

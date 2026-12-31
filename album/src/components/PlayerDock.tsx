@@ -6,7 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCheck,
-  Disc3,
+  ChevronUp,
   ExternalLink,
   GripVertical,
   ListOrdered,
@@ -19,6 +19,9 @@ import {
   SkipForward,
   StepBack,
   StepForward,
+  Sun,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -53,13 +56,13 @@ import {
   type SkippedTrackMatcher,
 } from "../rotation/skipTracks";
 import type { ActiveSessionBlock } from "../store/useAlbumStore";
-import { EXTERNAL_PLATFORM_META, formatDuration } from "./shared";
+import { AlbumArtwork, EXTERNAL_PLATFORM_META, formatDuration } from "./shared";
 
 interface PlayerDockProps {
   currentAlbum: AlbumRecord | null;
   activePlaylist: GenrePlaylist | null;
-  selectedPlaylist?: GenrePlaylist | null;
-  hasPlayableInContext?: boolean;
+  rotationScopeLabel?: string | null;
+  wakeLockActive?: boolean;
   rotationQueue: string[];
   sessionBlock?: ActiveSessionBlock | null;
   albums: AlbumRecord[];
@@ -93,7 +96,6 @@ interface PlayerDockProps {
   onReorderQueue?: (orderedAlbumIds: string[]) => void;
   onMoveQueueAlbum?: (albumId: string, direction: "up" | "down") => void;
   onRemoveFromQueue?: (albumId: string) => void;
-  onQuickStartContext?: () => void;
   onCurrentTrackChange?: (
     track: { url: string; label?: string } | null,
   ) => void;
@@ -288,8 +290,8 @@ function checkAndSkipBlockedSoundCloudTrack(params: {
 export function PlayerDock({
   currentAlbum,
   activePlaylist,
-  selectedPlaylist,
-  hasPlayableInContext = false,
+  rotationScopeLabel,
+  wakeLockActive = false,
   rotationQueue,
   sessionBlock,
   albums,
@@ -314,9 +316,9 @@ export function PlayerDock({
   onReorderQueue,
   onMoveQueueAlbum,
   onRemoveFromQueue,
-  onQuickStartContext,
   onCurrentTrackChange,
 }: PlayerDockProps) {
+  const dockSectionRef = useRef<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const scIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -336,6 +338,13 @@ export function PlayerDock({
   const endTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [expandedVideo, setExpandedVideo] = useState(false);
+  const [dockOffscreen, setDockOffscreen] = useState(false);
+  const [liveTrackInfo, setLiveTrackInfo] = useState<{
+    sessionKey: string | null;
+    title: string | null;
+  }>({ sessionKey: null, title: null });
+  const [volume, setVolume] = useState(100);
+  const [muted, setMuted] = useState(false);
   const [queueDrag, setQueueDrag] = useState<{
     draggedId: string;
     liveIds: string[];
@@ -460,6 +469,38 @@ export function PlayerDock({
     [skippedTrackUrls],
   );
 
+  // Observe whether the top PlayerDock has scrolled out of view to reveal the fixed bottom mini-player
+  useEffect(() => {
+    const el = dockSectionRef.current;
+    if (!el || !currentAlbum || typeof IntersectionObserver === "undefined") {
+      setDockOffscreen(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setDockOffscreen(!entry.isIntersecting);
+      },
+      { threshold: 0.05 },
+    );
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      setDockOffscreen(false);
+    };
+  }, [currentAlbum]);
+
+  const handleTrackChangeWithTitle = (
+    track: { url: string; label?: string } | null,
+  ) => {
+    setLiveTrackInfo({
+      sessionKey: effectiveSessionKey,
+      title: track?.label?.trim() || null,
+    });
+    onCurrentTrackChange?.(track);
+  };
+
   // Latest state/callback refs for YT.Player event handlers
   const callbacksRef = useRef({
     currentAlbum,
@@ -471,7 +512,7 @@ export function PlayerDock({
     onAlbumEnded,
     onPlayerError,
     onAlbumVerified,
-    onCurrentTrackChange,
+    onCurrentTrackChange: handleTrackChangeWithTitle,
   });
 
   useEffect(() => {
@@ -485,7 +526,7 @@ export function PlayerDock({
       onAlbumEnded,
       onPlayerError,
       onAlbumVerified,
-      onCurrentTrackChange,
+      onCurrentTrackChange: handleTrackChangeWithTitle,
     };
   });
 
@@ -587,6 +628,17 @@ export function PlayerDock({
         markReady();
         const cb = callbacksRef.current;
         const activeAlb = cb.currentAlbum ?? targetAlbum;
+        try {
+          const initVol = ev.target.getVolume?.();
+          if (typeof initVol === "number" && Number.isFinite(initVol)) {
+            setVolume(Math.round(initVol));
+          }
+          if (typeof ev.target.isMuted === "function") {
+            setMuted(Boolean(ev.target.isMuted()));
+          }
+        } catch {
+          // ignore
+        }
         try {
           const started = loadAlbumSource(
             ev.target,
@@ -1163,44 +1215,80 @@ export function PlayerDock({
   }, [isPlaying, currentAlbum, provider, effectiveSessionKey]);
 
   if (!currentAlbum) {
-    if (!hasPlayableInContext) return null;
-    return (
-      <section
-        aria-label="Playback Player"
-        className="bg-slate-900/90 border-b border-slate-800 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 font-mono"
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded bg-slate-950 border border-slate-800 flex items-center justify-center text-teal-400 shrink-0">
-            <Disc3 size={18} />
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-              Player Ready
-            </div>
-            <div className="text-xs text-slate-300 truncate">
-              {selectedPlaylist
-                ? `Start "${selectedPlaylist.name}" or pick an album below.`
-                : "Select any playable album below to begin."}
-            </div>
-          </div>
-        </div>
+    return null;
+  }
 
-        {onQuickStartContext && (
-          <button
-            type="button"
-            onClick={onQuickStartContext}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-white text-xs font-bold uppercase tracking-wider shrink-0"
-          >
-            <Play size={13} fill="currentColor" />
-            {selectedPlaylist
-              ? selectedPlaylist.cursorAlbumId
-                ? "Resume Rotation"
-                : "Start Rotation"
-              : "Play Rotation"}
-          </button>
-        )}
-      </section>
+  function handleSeekTo(targetSeconds: number) {
+    if (!readyRef.current || !Number.isFinite(targetSeconds)) return;
+    const clamped = Math.max(
+      0,
+      trackDurationSeconds > 0
+        ? Math.min(trackDurationSeconds, targetSeconds)
+        : targetSeconds,
     );
+    if (provider === "soundcloud") {
+      try {
+        scWidgetRef.current?.seekTo(Math.floor(clamped * 1000));
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    try {
+      playerRef.current?.seekTo(clamped, true);
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleVolumeChange(nextVol: number) {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextVol)));
+    setVolume(clamped);
+    setMuted(clamped === 0);
+    if (!readyRef.current) return;
+    if (provider === "soundcloud") {
+      try {
+        scWidgetRef.current?.setVolume?.(clamped);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    try {
+      const player = playerRef.current;
+      if (!player) return;
+      if (clamped === 0) {
+        player.mute();
+      } else {
+        player.unMute();
+        player.setVolume(clamped);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleToggleMute() {
+    if (muted || volume === 0) {
+      const restore = volume > 0 ? volume : 80;
+      handleVolumeChange(restore);
+    } else {
+      setMuted(true);
+      if (!readyRef.current) return;
+      if (provider === "soundcloud") {
+        try {
+          scWidgetRef.current?.setVolume?.(0);
+        } catch {
+          // ignore
+        }
+      } else {
+        try {
+          playerRef.current?.mute();
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   function handleTogglePlay() {
@@ -1328,6 +1416,43 @@ export function PlayerDock({
     return [{ key, url: safe, label: EXTERNAL_PLATFORM_META[key].short }];
   });
 
+  const liveTrackTitle =
+    liveTrackInfo.sessionKey === effectiveSessionKey &&
+    liveTrackInfo.title &&
+    liveTrackInfo.title.toLowerCase() !== currentAlbum.title.toLowerCase()
+      ? liveTrackInfo.title
+      : null;
+
+  const isFirefoxBrowser =
+    typeof navigator !== "undefined" &&
+    /firefox/i.test(navigator.userAgent);
+  const stallHintCopy = isFirefoxBrowser
+    ? "Firefox Enhanced Tracking Protection or a browser extension can stall embeds."
+    : "Browser tracking protection, an extension, or network congestion can stall embeds.";
+
+  const effectiveStatus: "stalled" | "loading" | "playing" | "paused" =
+    activeStalledState || playerError || playerStatus === "stuck"
+      ? "stalled"
+      : playerStatus === "loading"
+        ? "loading"
+        : isPlaying
+          ? "playing"
+          : "paused";
+
+  const scopeBadgeLabel =
+    rotationScopeLabel ||
+    sessionBlock?.poolLabel ||
+    activePlaylist?.name ||
+    null;
+
+  const progressPct =
+    trackDurationSeconds > 0
+      ? Math.max(
+          0,
+          Math.min(100, (currentTimeSeconds / trackDurationSeconds) * 100),
+        )
+      : 0;
+
   const controlsBar = (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -1336,6 +1461,7 @@ export function PlayerDock({
           onClick={() => onStepRotation("prev", false)}
           disabled={rotationQueue.length <= 1}
           title="Previous album in rotation"
+          aria-label="Previous album in rotation"
           className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
         >
           <SkipBack size={14} />
@@ -1345,6 +1471,7 @@ export function PlayerDock({
           type="button"
           onClick={handlePrevTrack}
           title="Previous track"
+          aria-label="Previous track"
           className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300"
         >
           <StepBack size={14} />
@@ -1353,15 +1480,15 @@ export function PlayerDock({
         <button
           type="button"
           onClick={handleTogglePlay}
-          title={isPlaying ? "Pause" : "Play"}
-          className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-white font-bold flex items-center gap-1.5 text-xs"
+          title={effectiveStatus === "playing" ? "Pause" : "Play"}
+          className="px-4 py-2 rounded bg-teal-700 hover:bg-teal-600 border border-teal-400 text-white font-semibold flex items-center gap-1.5 text-xs"
         >
-          {isPlaying ? (
+          {effectiveStatus === "playing" ? (
             <Pause size={15} fill="currentColor" />
           ) : (
             <Play size={15} fill="currentColor" />
           )}
-          <span>{isPlaying ? "Pause" : "Play"}</span>
+          <span>{effectiveStatus === "playing" ? "Pause" : "Play"}</span>
         </button>
 
         <button
@@ -1369,6 +1496,7 @@ export function PlayerDock({
           onClick={handleNextTrack}
           disabled={!canNextTrack}
           title="Next track"
+          aria-label="Next track"
           className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
         >
           <StepForward size={14} />
@@ -1379,6 +1507,7 @@ export function PlayerDock({
           onClick={() => onStepRotation("next", false)}
           disabled={rotationQueue.length <= 1}
           title="Next album in rotation"
+          aria-label="Next album in rotation"
           className="p-2 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-35"
         >
           <SkipForward size={14} />
@@ -1388,33 +1517,62 @@ export function PlayerDock({
           type="button"
           onClick={() => onStepRotation("next", true)}
           title="Mark album played & advance rotation"
-          className="inline-flex items-center gap-1 px-2.5 py-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-teal-300"
+          className="inline-flex items-center gap-1 px-2.5 py-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-teal-300"
         >
-          <CheckCheck size={13} />
+          <CheckCheck size={14} />
           <span className="hidden sm:inline">Played &amp; Next</span>
         </button>
+
+        {/* Desktop-only Volume / Mute control (mobile OS controls hardware volume) */}
+        <div className="hidden sm:flex items-center gap-1.5 ml-1 pl-2 border-l border-slate-800">
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
+            title={muted || volume === 0 ? "Unmute" : "Mute"}
+            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+          >
+            {muted || volume === 0 ? (
+              <VolumeX size={14} />
+            ) : (
+              <Volume2 size={14} />
+            )}
+          </button>
+          <input
+            id="player-volume-slider"
+            name="playerVolume"
+            type="range"
+            min={0}
+            max={100}
+            value={muted ? 0 : volume}
+            onChange={(e) => handleVolumeChange(Number(e.target.value))}
+            aria-label="Player volume"
+            className="w-16 accent-teal-500 cursor-pointer h-1.5"
+          />
+        </div>
       </div>
 
       <div className="flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => setQueueOpen((v) => !v)}
+          aria-expanded={queueOpen}
           title="Toggle rotation queue"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded border text-[11px] font-bold uppercase ${
+          className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded border text-xs font-semibold ${
             queueOpen
               ? "bg-teal-950 border-teal-500 text-teal-300"
               : "bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800"
           }`}
         >
-          <ListOrdered size={13} />
-          <span>Queue ({rotationQueue.length})</span>
+          <ListOrdered size={14} />
+          <span className="font-mono">Queue ({rotationQueue.length})</span>
         </button>
 
         <button
           type="button"
           onClick={() => setExpandedVideo((v) => !v)}
           title={expandedVideo ? "Standard player size" : "Expand theater player"}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded border text-[11px] font-bold uppercase ${
+          className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded border text-xs font-semibold ${
             expandedVideo
               ? "bg-teal-950 border-teal-500 text-teal-300"
               : "bg-slate-950 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white"
@@ -1422,7 +1580,7 @@ export function PlayerDock({
         >
           {expandedVideo ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           <span className="hidden sm:inline">
-            {expandedVideo ? "Compact" : "Theater"}
+            {expandedVideo ? "Standard" : "Theater"}
           </span>
         </button>
       </div>
@@ -1430,23 +1588,25 @@ export function PlayerDock({
   );
 
   return (
+    <>
     <section
+      ref={dockSectionRef}
       aria-label="Playback Player"
-      className="bg-slate-900/95 border-b-2 border-slate-700/90 font-mono shadow-xl"
+      className="bg-slate-900/95 border-b-2 border-slate-700/90 font-sans shadow-xl"
     >
       {/* Error / Offline / Stuck API / Stalled Stream Banner */}
       {(playerError || !isOnline || playerStatus === "stuck" || activeStalledState) && (
-        <div className="px-4 sm:px-6 py-2 bg-rose-950/80 border-b border-rose-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-200">
+        <div className="px-4 sm:px-6 py-2 bg-rose-950/80 border-b border-rose-800 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200">
           <span className="flex items-center gap-1.5 min-w-0">
-            <AlertTriangle size={13} className="shrink-0" />
+            <AlertTriangle size={14} className="shrink-0" />
             <span className="truncate">
               {!isOnline
-                ? `Offline — ${providerLabel} streaming requires network connection.`
+                ? `Offline — ${providerLabel} streaming requires a network connection.`
                 : playerError
                   ? playerError
                   : activeStalledState
-                    ? `YouTube is stuck ${activeStalledState === "buffering" ? "buffering" : "unstarted"} (using ${useNoCookie ? "youtube-nocookie.com" : "youtube.com"}). Firefox Enhanced Tracking Protection or an extension can stall embeds.`
-                    : `Auto-controls didn't connect to ${providerLabel} (Firefox Tracking Protection or ad blocker can block it). You can still press Play inside the frame below.`}
+                    ? `YouTube is stuck ${activeStalledState === "buffering" ? "buffering" : "unstarted"} (using ${useNoCookie ? "youtube-nocookie.com" : "youtube.com"}). ${stallHintCopy}`
+                    : `Auto-controls didn't connect to ${providerLabel}. ${stallHintCopy} You can still press Play inside the frame below.`}
             </span>
           </span>
           <div className="flex items-center gap-2 shrink-0">
@@ -1459,7 +1619,7 @@ export function PlayerDock({
                     void onPlayerError(null);
                     setUseNoCookie((v) => !v);
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-600 text-amber-200 font-bold uppercase text-[10px]"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-600 text-amber-200 font-semibold text-[11px]"
                 >
                   {useNoCookie ? "Try youtube.com" : "Try nocookie"}
                 </button>
@@ -1477,9 +1637,9 @@ export function PlayerDock({
                     void onPlayerError(null);
                     setRetryCount((c) => c + 1);
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-600 text-teal-300 font-bold uppercase text-[10px]"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-600 text-teal-300 font-semibold text-[11px]"
                 >
-                  <RefreshCw size={10} />
+                  <RefreshCw size={11} />
                   Reload Player
                 </button>
               )}
@@ -1488,7 +1648,7 @@ export function PlayerDock({
                 href={safeSourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 underline shrink-0 text-white"
+                className="inline-flex items-center gap-1 underline shrink-0 text-white text-xs"
               >
                 Open {providerLabel} <ExternalLink size={11} />
               </a>
@@ -1511,7 +1671,7 @@ export function PlayerDock({
             className={
               expandedVideo
                 ? "relative w-full aspect-video bg-black border-2 border-slate-700 rounded overflow-hidden shadow-2xl"
-                : "relative w-full max-w-2xl lg:max-w-none lg:w-[460px] xl:w-[540px] aspect-video shrink-0 bg-black border-2 border-slate-700 rounded overflow-hidden shadow-lg"
+                : "relative w-full max-w-2xl lg:max-w-none lg:w-[420px] xl:w-[480px] aspect-video shrink-0 bg-black border-2 border-slate-700 rounded overflow-hidden shadow-lg"
             }
           >
             {provider === "soundcloud" && scEmbedUrl ? (
@@ -1528,7 +1688,7 @@ export function PlayerDock({
             )}
 
             {isOnline && playerStatus === "loading" && !playerError && (
-              <div className="pointer-events-none absolute top-2 right-2 flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950/80 border border-slate-700/80 text-slate-300 text-[10px]">
+              <div className="pointer-events-none absolute top-2 right-2 flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950/85 border border-slate-700/80 text-slate-300 font-mono text-[11px]">
                 <RefreshCw size={11} className="animate-spin text-teal-400" />
                 <span>Connecting…</span>
               </div>
@@ -1536,22 +1696,41 @@ export function PlayerDock({
           </div>
 
           {/* Metadata & Transport Controls */}
-          <div className="min-w-0 flex-1 flex flex-col justify-between gap-4">
+          <div className="min-w-0 flex-1 flex flex-col justify-between gap-3">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                   <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
-                      isPlaying
-                        ? "bg-teal-950 border-teal-500/70 text-teal-300"
-                        : "bg-slate-950 border-slate-700 text-slate-400"
+                    className={`px-2 py-0.5 rounded font-mono text-[11px] font-bold uppercase tracking-wider border ${
+                      effectiveStatus === "stalled"
+                        ? "bg-rose-950/80 border-rose-500/70 text-rose-200"
+                        : effectiveStatus === "loading"
+                          ? "bg-slate-950 border-slate-700 text-amber-300"
+                          : effectiveStatus === "playing"
+                            ? "bg-teal-950 border-teal-500/70 text-teal-300"
+                            : "bg-slate-950 border-slate-700 text-slate-400"
                     }`}
                   >
-                    {isPlaying ? "Playing" : "Paused"}
+                    {effectiveStatus === "stalled"
+                      ? "Stalled"
+                      : effectiveStatus === "loading"
+                        ? "Connecting"
+                        : effectiveStatus === "playing"
+                          ? "Playing"
+                          : "Paused"}
                   </span>
-                  {activePlaylist && (
-                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[10px] text-teal-400 truncate max-w-56">
-                      {activePlaylist.name}
+                  {scopeBadgeLabel && (
+                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-teal-300 truncate max-w-64">
+                      {scopeBadgeLabel}
+                    </span>
+                  )}
+                  {wakeLockActive && (
+                    <span
+                      title="Screen Wake Lock is active while playing"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/50 border border-amber-700/50 text-[11px] text-amber-200 shrink-0"
+                    >
+                      <Sun size={11} />
+                      Screen Awake
                     </span>
                   )}
                 </div>
@@ -1562,7 +1741,7 @@ export function PlayerDock({
                       href={safeSourceUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-teal-300 shrink-0"
+                      className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-teal-300 shrink-0"
                     >
                       Open on {providerLabel} <ExternalLink size={11} />
                     </a>
@@ -1573,21 +1752,26 @@ export function PlayerDock({
                       href={ext.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 hover:border-teal-500/60 text-[10px] text-slate-300 hover:text-teal-200 shrink-0"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 hover:border-teal-500/60 text-[11px] text-slate-300 hover:text-teal-200 shrink-0"
                     >
-                      {ext.label} <ExternalLink size={9} />
+                      {ext.label} <ExternalLink size={10} />
                     </a>
                   ))}
                 </div>
               </div>
 
               <div>
-                <h2 className="font-black text-lg sm:text-xl text-white leading-snug break-words">
+                <h2 className="font-bold text-lg sm:text-xl text-white leading-snug break-words">
                   {currentAlbum.title}
                 </h2>
                 <div className="text-sm text-slate-300 mt-0.5">
                   {currentAlbum.artist}
-                  {currentAlbum.year ? ` · ${currentAlbum.year}` : ""}
+                  {currentAlbum.year ? (
+                    <span className="font-mono text-xs text-slate-400">
+                      {" "}
+                      · {currentAlbum.year}
+                    </span>
+                  ) : null}
                 </div>
               </div>
 
@@ -1597,23 +1781,54 @@ export function PlayerDock({
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400 pt-1">
-                <span>
-                  Track{" "}
-                  <strong className="text-slate-200">
-                    {currentTrackIndex + 1}
-                  </strong>
-                  {totalTracks > 0 ? ` / ${totalTracks}` : ""}
-                </span>
-                <span>
-                  {formatDuration(currentTimeSeconds)} /{" "}
-                  {formatDuration(trackDurationSeconds)}
-                </span>
-                {rotationQueue.length > 0 && queuePosition >= 0 && (
-                  <span className="text-teal-400">
-                    Album {queuePosition + 1} of {rotationQueue.length}
-                  </span>
-                )}
+              {/* Live Track Info + Interactive Seek Progress Bar */}
+              <div className="space-y-1.5 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-slate-400">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono tabular-nums shrink-0">
+                      Track{" "}
+                      <strong className="text-slate-100">
+                        {currentTrackIndex + 1}
+                      </strong>
+                      {totalTracks > 0 ? ` / ${totalTracks}` : ""}
+                    </span>
+                    {liveTrackTitle && (
+                      <span
+                        className="text-slate-200 font-medium truncate"
+                        title={liveTrackTitle}
+                      >
+                        · {liveTrackTitle}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
+                    <span>
+                      {formatDuration(currentTimeSeconds)} /{" "}
+                      {formatDuration(trackDurationSeconds)}
+                    </span>
+                    {rotationQueue.length > 0 && queuePosition >= 0 && (
+                      <span className="text-teal-400">
+                        Album {queuePosition + 1} of {rotationQueue.length}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <input
+                  id="player-seek-bar"
+                  name="playerSeek"
+                  type="range"
+                  min={0}
+                  max={Math.max(1, Math.floor(trackDurationSeconds))}
+                  value={Math.min(
+                    Math.max(0, Math.floor(currentTimeSeconds)),
+                    Math.max(1, Math.floor(trackDurationSeconds)),
+                  )}
+                  disabled={trackDurationSeconds <= 0}
+                  onChange={(e) => handleSeekTo(Number(e.target.value))}
+                  aria-label="Seek track position"
+                  className="w-full h-1.5 accent-teal-500 cursor-pointer disabled:opacity-40 disabled:cursor-default"
+                />
               </div>
             </div>
 
@@ -1784,5 +1999,118 @@ export function PlayerDock({
         </div>
       )}
     </section>
+
+    {/* Persistent Fixed Bottom Mini-Player (shown only when top PlayerDock scrolls out of view) */}
+    {dockOffscreen && (
+      <div
+        role="region"
+        aria-label="Mini Playback Bar"
+        className="fixed inset-x-0 bottom-0 z-40 bg-slate-950/95 backdrop-blur border-t-2 border-teal-500/50 shadow-2xl font-sans pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="h-0.5 w-full bg-slate-800">
+          <div
+            className="h-full bg-teal-400 transition-[width] duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <div className="px-3 sm:px-5 py-2 flex items-center justify-between gap-2 sm:gap-4">
+          <button
+            type="button"
+            onClick={() => {
+              dockSectionRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              });
+            }}
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left group"
+            title="Scroll back to full player"
+          >
+            <AlbumArtwork
+              coverUrl={currentAlbum.coverUrl}
+              title={currentAlbum.title}
+              artist={currentAlbum.artist}
+              size="thumb"
+              className="w-10 h-10 rounded shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-semibold text-white truncate group-hover:text-teal-300 transition-colors">
+                {liveTrackTitle ?? currentAlbum.title}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {currentAlbum.artist}
+                {liveTrackTitle ? ` · ${currentAlbum.title}` : ""}
+                <span className="hidden md:inline font-mono tabular-nums text-slate-500">
+                  {" "}
+                  · {formatDuration(currentTimeSeconds)} /{" "}
+                  {formatDuration(trackDurationSeconds)}
+                </span>
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handlePrevTrack}
+              aria-label="Previous track"
+              title="Previous track"
+              className="min-w-9 min-h-9 inline-flex items-center justify-center rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300"
+            >
+              <StepBack size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={handleTogglePlay}
+              aria-label={effectiveStatus === "playing" ? "Pause" : "Play"}
+              title={effectiveStatus === "playing" ? "Pause" : "Play"}
+              className="min-w-10 min-h-10 inline-flex items-center justify-center rounded-full bg-teal-600 hover:bg-teal-500 text-white border border-teal-400 shadow"
+            >
+              {effectiveStatus === "playing" ? (
+                <Pause size={16} fill="currentColor" />
+              ) : (
+                <Play size={16} fill="currentColor" className="ml-0.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleNextTrack}
+              disabled={!canNextTrack}
+              aria-label="Next track"
+              title="Next track"
+              className="min-w-9 min-h-9 inline-flex items-center justify-center rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 disabled:opacity-35"
+            >
+              <StepForward size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onStepRotation("next", false)}
+              disabled={rotationQueue.length <= 1}
+              aria-label="Next album in rotation"
+              title="Next album in rotation"
+              className="hidden sm:inline-flex min-w-9 min-h-9 items-center justify-center rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 disabled:opacity-35"
+            >
+              <SkipForward size={15} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setQueueOpen(true);
+                dockSectionRef.current?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "start",
+                });
+              }}
+              aria-label="Open player and queue"
+              title="Jump to player & queue"
+              className="min-w-9 min-h-9 inline-flex items-center justify-center gap-1 px-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-mono"
+            >
+              <ChevronUp size={14} className="text-teal-400" />
+              <span className="hidden sm:inline">Player</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }

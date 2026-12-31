@@ -67,6 +67,8 @@ export interface SCWidgetInstance {
   pause: () => void;
   toggle: () => void;
   seekTo: (milliseconds: number) => void;
+  setVolume?: (volume: number) => void;
+  getVolume?: (callback: (volume: number) => void) => void;
   skip: (soundIndex: number) => void;
   next: () => void;
   prev: () => void;

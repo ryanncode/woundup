@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ExternalLink, Loader2, Sparkles, Trash2, X } from "lucide-react";
 import {
   EXTERNAL_PLATFORM_KEYS,
@@ -26,7 +26,7 @@ import {
   buildYouTubeSearchUrls,
   parseYouTubeInput,
 } from "../youtube/urlParser";
-import { EXTERNAL_PLATFORM_META, useEscapeKey } from "./shared";
+import { EXTERNAL_PLATFORM_META, useDialogFocusTrap } from "./shared";
 
 interface QuickAddModalProps {
   open: boolean;
@@ -144,16 +144,35 @@ export function QuickAddModal({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEscapeKey(open, onClose);
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   if (!open) return null;
 
   const parsedUrl = parseYouTubeInput(urlInput);
   const parsedSc = !parsedUrl ? parseSoundCloudInput(urlInput) : null;
-  const hasAnyExtLinks = EXTERNAL_PLATFORM_KEYS.some((k) =>
+  const filledExtLinksCount = EXTERNAL_PLATFORM_KEYS.filter((k) =>
     extLinks[k].trim(),
-  );
+  ).length;
+  const hasAnyExtLinks = filledExtLinksCount > 0;
+  const filledProgressionCount = [
+    energy,
+    valence,
+    pace,
+    vocalStyle,
+    label.trim(),
+    origin.trim(),
+    producersInput.trim(),
+    influencesInput.trim(),
+    moodsInput.trim(),
+    texturesInput.trim(),
+    themesInput.trim(),
+  ].filter(Boolean).length;
+  const currentTagSet = new Set(normalizeTags(tagsInput.split(/[,\n]+/)));
+  const unselectedSuggestedTags = existingTags
+    .filter((t) => !currentTagSet.has(t))
+    .slice(0, 14);
   const searchLinks = buildYouTubeSearchUrls(
     artist.trim(),
     title.trim() || "album",
@@ -294,16 +313,22 @@ export function QuickAddModal({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="quick-add-modal-title"
-      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-mono"
+      className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4 font-sans"
+      onClick={onClose}
     >
-      <div className="w-full max-w-xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="quick-add-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl bg-slate-900 border-2 border-slate-700 rounded shadow-2xl max-h-[90vh] flex flex-col focus:outline-none"
+      >
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
           <h2
             id="quick-add-modal-title"
-            className="text-base font-black uppercase tracking-wider text-slate-100"
+            className="text-base font-bold text-slate-100"
           >
             {editingAlbum ? "Edit Album" : "Add Album"}
           </h2>
@@ -311,7 +336,7 @@ export function QuickAddModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="p-1 text-slate-400 hover:text-white"
+            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
           >
             <X size={18} />
           </button>
@@ -325,10 +350,13 @@ export function QuickAddModal({
           {/* URL-First: YouTube / SoundCloud URL + Auto-Lookup */}
           <div className="p-3 rounded bg-slate-950/70 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              <label
+                htmlFor="qa-stream-url"
+                className="text-xs font-semibold text-slate-200"
+              >
                 Stream URL (YouTube / SoundCloud, optional)
               </label>
-              <div className="flex items-center gap-1.5 text-[10px]">
+              <div className="flex items-center gap-1.5 text-[11px]">
                 <a
                   href={searchLinks.ytMusicSearchUrl}
                   target="_blank"
@@ -350,18 +378,20 @@ export function QuickAddModal({
 
             <div className="flex gap-2">
               <input
+                id="qa-stream-url"
+                name="streamUrl"
                 type="text"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
                 placeholder="Paste YouTube, YT Music, or SoundCloud URL..."
-                className="flex-1 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 placeholder-slate-500 focus:outline-none"
+                className="flex-1 bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleFetchMetadata}
                 disabled={fetching || (!parsedUrl && !parsedSc)}
                 title="Try keyless YouTube or SoundCloud oEmbed lookup"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 border border-slate-700 font-bold uppercase shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-teal-300 border border-slate-700 font-semibold shrink-0"
               >
                 {fetching ? (
                   <Loader2 size={13} className="animate-spin" />
@@ -372,7 +402,7 @@ export function QuickAddModal({
               </button>
             </div>
             {(parsedUrl || parsedSc) && (
-              <div className="flex flex-wrap items-center gap-2 text-[10px] text-teal-400">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-teal-400">
                 {parsedUrl?.youtubePlaylistId && (
                   <span className="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-700/50">
                     Playlist: {parsedUrl.youtubePlaylistId}
@@ -395,10 +425,15 @@ export function QuickAddModal({
           {/* Title & Artist */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+              <label
+                htmlFor="qa-title"
+                className="block text-xs font-semibold text-slate-200 mb-1"
+              >
                 Album / Mix Title *
               </label>
               <input
+                id="qa-title"
+                name="albumTitle"
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -409,10 +444,15 @@ export function QuickAddModal({
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+              <label
+                htmlFor="qa-artist"
+                className="block text-xs font-semibold text-slate-200 mb-1"
+              >
                 Artist
               </label>
               <input
+                id="qa-artist"
+                name="albumArtist"
                 type="text"
                 value={artist}
                 onChange={(e) => setArtist(e.target.value)}
@@ -427,18 +467,29 @@ export function QuickAddModal({
             open={hasAnyExtLinks}
             className="p-3 rounded bg-slate-950/50 border border-slate-800"
           >
-            <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-wider text-slate-300 select-none">
-              Alternate App Links (optional)
+            <summary className="cursor-pointer text-xs font-semibold text-slate-200 select-none flex items-center justify-between gap-2">
+              <span>Alternate App Links (optional)</span>
+              {filledExtLinksCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-teal-950 border border-teal-700/60 font-mono text-[11px] text-teal-300">
+                  {filledExtLinksCount} set
+                </span>
+              )}
             </summary>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2.5">
               {EXTERNAL_PLATFORM_KEYS.map((key) => {
                 const meta = EXTERNAL_PLATFORM_META[key];
+                const inputId = `qa-ext-${key}`;
                 return (
                   <div key={key}>
-                    <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                    <label
+                      htmlFor={inputId}
+                      className="block text-[11px] text-slate-400 mb-1"
+                    >
                       {meta.label}
                     </label>
                     <input
+                      id={inputId}
+                      name={`ext_${key}`}
                       type="url"
                       value={extLinks[key]}
                       onChange={(e) =>
@@ -448,7 +499,7 @@ export function QuickAddModal({
                         }))
                       }
                       placeholder={`Paste ${meta.label} URL...`}
-                      className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 text-slate-100 placeholder-slate-500 focus:outline-none"
+                      className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
                     />
                   </div>
                 );
@@ -457,13 +508,13 @@ export function QuickAddModal({
           </details>
 
           {statusMessage && (
-            <div className="px-3 py-2 rounded bg-slate-950 border border-teal-800/60 text-[11px] text-teal-300">
+            <div className="px-3 py-2 rounded bg-slate-950 border border-teal-800/60 text-xs text-teal-300">
               {statusMessage}
             </div>
           )}
 
           {errorMessage && (
-            <div className="px-3 py-2 rounded bg-rose-950/60 border border-rose-700 text-[11px] text-rose-200">
+            <div className="px-3 py-2 rounded bg-rose-950/60 border border-rose-700 text-xs text-rose-200">
               {errorMessage}
             </div>
           )}
@@ -471,22 +522,32 @@ export function QuickAddModal({
           {/* Year, Kind & Cover URL */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+              <label
+                htmlFor="qa-year"
+                className="block text-xs font-semibold text-slate-200 mb-1"
+              >
                 Year
               </label>
               <input
+                id="qa-year"
+                name="albumYear"
                 type="number"
                 value={year}
                 onChange={(e) => setYear(e.target.value)}
                 placeholder="1997"
-                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 font-mono text-slate-100 focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+              <label
+                htmlFor="qa-kind"
+                className="block text-xs font-semibold text-slate-200 mb-1"
+              >
                 Type
               </label>
               <select
+                id="qa-kind"
+                name="albumKind"
                 value={kind}
                 onChange={(e) => setKind(e.target.value as AlbumKind)}
                 className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-2.5 py-2 text-slate-100 focus:outline-none"
@@ -497,39 +558,49 @@ export function QuickAddModal({
               </select>
             </div>
             <div className="col-span-2">
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+              <label
+                htmlFor="qa-cover-url"
+                className="block text-xs font-semibold text-slate-200 mb-1"
+              >
                 Cover Art URL
               </label>
               <input
+                id="qa-cover-url"
+                name="albumCoverUrl"
                 type="url"
                 value={coverUrl}
                 onChange={(e) => setCoverUrl(e.target.value)}
                 placeholder="https://i.ytimg.com/..."
-                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+                className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 font-mono text-xs text-slate-100 focus:outline-none"
               />
             </div>
           </div>
 
           {/* Vibe / Genre Tags */}
           <div>
-            <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+            <label
+              htmlFor="qa-tags"
+              className="block text-xs font-semibold text-slate-200 mb-1"
+            >
               Genre &amp; Vibe Tags (comma-separated)
             </label>
             <input
+              id="qa-tags"
+              name="albumTags"
               type="text"
               value={tagsInput}
               onChange={(e) => setTagsInput(e.target.value)}
               placeholder="ambient, arctic, late-night, instrumental"
-              className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 text-slate-100 focus:outline-none"
+              className="w-full bg-slate-950 border border-slate-700 focus:border-teal-500 rounded px-3 py-2 font-mono text-xs text-slate-100 focus:outline-none"
             />
-            {existingTags.length > 0 && (
+            {unselectedSuggestedTags.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">
-                {existingTags.slice(0, 14).map((tag) => (
+                {unselectedSuggestedTags.map((tag) => (
                   <button
                     key={tag}
                     type="button"
                     onClick={() => toggleSuggestedTag(tag)}
-                    className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-teal-500/60 text-[10px] text-slate-400 hover:text-teal-300"
+                    className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-teal-500/60 font-mono text-[11px] text-slate-400 hover:text-teal-300"
                   >
                     + {tag}
                   </button>
@@ -540,10 +611,15 @@ export function QuickAddModal({
 
           {/* Notes */}
           <div>
-            <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+            <label
+              htmlFor="qa-notes"
+              className="block text-xs font-semibold text-slate-200 mb-1"
+            >
               Album Description / Notes
             </label>
             <textarea
+              id="qa-notes"
+              name="albumNotes"
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -554,16 +630,26 @@ export function QuickAddModal({
 
           {/* Progression & Lineage Metadata */}
           <details className="rounded border border-slate-800 bg-slate-950/60 p-3">
-            <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-wider text-teal-300 select-none">
-              Progression &amp; Lineage Metadata (Optional)
+            <summary className="cursor-pointer text-xs font-semibold text-teal-300 select-none flex items-center justify-between gap-2">
+              <span>Progression &amp; Lineage Metadata (Optional)</span>
+              {filledProgressionCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-teal-950 border border-teal-700/60 font-mono text-[11px] text-teal-200">
+                  {filledProgressionCount} filled
+                </span>
+              )}
             </summary>
             <div className="mt-3 space-y-3">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-energy"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Energy (1–5)
                   </label>
                   <select
+                    id="qa-energy"
+                    name="albumEnergy"
                     value={energy}
                     onChange={(e) => setEnergy(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
@@ -577,10 +663,15 @@ export function QuickAddModal({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-valence"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Mood Tone (1–5)
                   </label>
                   <select
+                    id="qa-valence"
+                    name="albumValence"
                     value={valence}
                     onChange={(e) => setValence(e.target.value)}
                     className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
@@ -594,10 +685,15 @@ export function QuickAddModal({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-pace"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Pace
                   </label>
                   <select
+                    id="qa-pace"
+                    name="albumPace"
                     value={pace}
                     onChange={(e) => setPace(e.target.value as TempoPace | "")}
                     className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-slate-100"
@@ -609,10 +705,15 @@ export function QuickAddModal({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-vocals"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Vocals
                   </label>
                   <select
+                    id="qa-vocals"
+                    name="albumVocals"
                     value={vocalStyle}
                     onChange={(e) =>
                       setVocalStyle(e.target.value as VocalPresence | "")
@@ -629,10 +730,15 @@ export function QuickAddModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-label"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Record Label
                   </label>
                   <input
+                    id="qa-label"
+                    name="albumLabel"
                     type="text"
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
@@ -641,10 +747,15 @@ export function QuickAddModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-origin"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Origin / Scene
                   </label>
                   <input
+                    id="qa-origin"
+                    name="albumOrigin"
                     type="text"
                     value={origin}
                     onChange={(e) => setOrigin(e.target.value)}
@@ -653,10 +764,15 @@ export function QuickAddModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-producers"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Producers (comma-separated)
                   </label>
                   <input
+                    id="qa-producers"
+                    name="albumProducers"
                     type="text"
                     value={producersInput}
                     onChange={(e) => setProducersInput(e.target.value)}
@@ -665,10 +781,15 @@ export function QuickAddModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-influences"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Influences / Lineage Artists
                   </label>
                   <input
+                    id="qa-influences"
+                    name="albumInfluences"
                     type="text"
                     value={influencesInput}
                     onChange={(e) => setInfluencesInput(e.target.value)}
@@ -680,10 +801,15 @@ export function QuickAddModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-moods"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Moods
                   </label>
                   <input
+                    id="qa-moods"
+                    name="albumMoods"
                     type="text"
                     value={moodsInput}
                     onChange={(e) => setMoodsInput(e.target.value)}
@@ -692,10 +818,15 @@ export function QuickAddModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-textures"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Textures
                   </label>
                   <input
+                    id="qa-textures"
+                    name="albumTextures"
                     type="text"
                     value={texturesInput}
                     onChange={(e) => setTexturesInput(e.target.value)}
@@ -704,10 +835,15 @@ export function QuickAddModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                  <label
+                    htmlFor="qa-themes"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
                     Themes
                   </label>
                   <input
+                    id="qa-themes"
+                    name="albumThemes"
                     type="text"
                     value={themesInput}
                     onChange={(e) => setThemesInput(e.target.value)}
@@ -721,16 +857,18 @@ export function QuickAddModal({
 
           {/* Playlists assignment */}
           {playlists.length > 0 && (
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1.5">
+            <fieldset>
+              <legend className="block text-xs font-semibold text-slate-200 mb-1.5">
                 Include in Playlists
-              </label>
+              </legend>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-32 overflow-y-auto">
                 {playlists.map((pl) => {
                   const checked = selectedPlaylists.includes(pl.id);
+                  const cbId = `qa-pl-${pl.id}`;
                   return (
                     <label
                       key={pl.id}
+                      htmlFor={cbId}
                       className={`flex items-center gap-2 px-2.5 py-1.5 rounded border cursor-pointer ${
                         checked
                           ? "bg-teal-950/50 border-teal-500/60 text-teal-200"
@@ -738,6 +876,8 @@ export function QuickAddModal({
                       }`}
                     >
                       <input
+                        id={cbId}
+                        name="assignPlaylists"
                         type="checkbox"
                         checked={checked}
                         onChange={() => togglePlaylist(pl.id)}
@@ -748,7 +888,7 @@ export function QuickAddModal({
                   );
                 })}
               </div>
-            </div>
+            </fieldset>
           )}
 
         </form>

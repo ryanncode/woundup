@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { Check, Code2, Copy, HelpCircle, X } from "lucide-react";
 import {
   PLAYLIST_EXAMPLE_JSON,
@@ -8,6 +8,7 @@ import {
   buildPlaylistGuideMarkdown,
   type GuideExampleFormat,
 } from "../sync/playlistGuide";
+import { useDialogFocusTrap } from "./shared";
 
 interface PlaylistHelpModalProps {
   open: boolean;
@@ -18,6 +19,9 @@ export function PlaylistHelpModal({ open, onClose }: PlaylistHelpModalProps) {
   const [copied, setCopied] = useState(false);
   const [exampleFormat, setExampleFormat] =
     useState<GuideExampleFormat>("yaml");
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusTrap(open, dialogRef, onClose);
 
   async function handleCopyMarkdown() {
     const text = buildPlaylistGuideMarkdown(exampleFormat);
@@ -42,28 +46,21 @@ export function PlaylistHelpModal({ open, onClose }: PlaylistHelpModalProps) {
     }
   }
 
-  useEffect(() => {
-    if (!open) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4 font-sans"
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="playlist-help-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl max-h-[85vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-2xl font-mono text-slate-200"
+        className="w-full max-w-3xl max-h-[85vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-lg shadow-2xl text-slate-200 focus:outline-none"
       >
         {/* Header */}
         <div className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">

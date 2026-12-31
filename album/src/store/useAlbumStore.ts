@@ -248,6 +248,7 @@ interface AlbumStoreState {
 
   rotationQueue: string[];
   rotationPlaylistId: string | null;
+  rotationScopeLabel: string | null;
   shuffleCycles: ShuffleCycleStateMap;
   sessionBlock: ActiveSessionBlock | null;
   sessionEndAlert: string | null;
@@ -775,6 +776,102 @@ function applyAlbumRemoval(
   };
 }
 
+async function maybeRolloverSessionBlock(
+  get: () => AlbumStoreState,
+  set: (partial: Partial<AlbumStoreState>) => void,
+  nextRapidStreak: number,
+  options?: { ignoreAutoAdvanceOff?: boolean },
+): Promise<boolean> {
+  const latest = get();
+  if (latest.sessionBlock?.phase !== "active") return false;
+
+  const curIdx = latest.currentAlbumId
+    ? latest.rotationQueue.indexOf(latest.currentAlbumId)
+    : -1;
+  const atBlockEnd =
+    latest.rotationQueue.length > 0 &&
+    curIdx >= latest.rotationQueue.length - 1;
+  const reachedTargetTime =
+    latest.sessionBlock.elapsedPlayedSeconds >=
+    latest.sessionBlock.targetMinutes * 60;
+
+  if (!atBlockEnd && !reachedTargetTime) return false;
+
+  const label = formatSessionDurationLabel(latest.sessionBlock.targetMinutes);
+  if (!options?.ignoreAutoAdvanceOff && !latest.settings.autoAdvanceOnAlbumEnd) {
+    set({
+      isPlaying: false,
+      rapidEndStreak: nextRapidStreak,
+      sessionBlock: { ...latest.sessionBlock, phase: "ended-shuffle" },
+      sessionEndAlert: `Listening session complete (${label} block).`,
+    });
+    return true;
+  }
+
+  const albumMap = new Map(latest.albums.map((a) => [a.id, a]));
+  const healthyPool = latest.sessionBlock.poolAlbumIds.filter((id) => {
+    const alb = albumMap.get(id);
+    return alb ? isAlbumPlayable(alb) && alb.linkStatus !== "error" : false;
+  });
+  const rolloverCandidates = healthyPool.filter(
+    (id) => id !== latest.currentAlbumId,
+  );
+
+  if (rolloverCandidates.length === 0) {
+    set({
+      isPlaying: false,
+      rapidEndStreak: 0,
+      sessionBlock: { ...latest.sessionBlock, phase: "ended-shuffle" },
+      sessionEndAlert: `Listening session complete (${label} block). No additional playable albums remain in ${latest.sessionBlock.poolLabel}.`,
+    });
+    return true;
+  }
+
+  const statsMap = getStatsMapFromState(latest);
+  const rolloverCycleIds = latest.sessionBlock.playlistId
+    ? new Set(latest.shuffleCycles[latest.sessionBlock.playlistId] ?? [])
+    : new Set<string>();
+  const blockSet = new Set(latest.sessionBlock.blockAlbumIds);
+  const unplayedOutsideBlock = healthyPool.filter(
+    (id) => !blockSet.has(id) && !rolloverCycleIds.has(id),
+  );
+  const unplayedInsideBlock = healthyPool.filter(
+    (id) => blockSet.has(id) && !rolloverCycleIds.has(id),
+  );
+  const alreadyPlayedInCycle = healthyPool.filter((id) =>
+    rolloverCycleIds.has(id),
+  );
+  const shuffledQueue = [
+    ...buildRotationQueue(unplayedOutsideBlock, "shuffle", statsMap, {
+      albumsById: albumMap,
+    }),
+    ...buildRotationQueue(unplayedInsideBlock, "shuffle", statsMap, {
+      albumsById: albumMap,
+    }),
+    ...buildRotationQueue(alreadyPlayedInCycle, "shuffle", statsMap, {
+      albumsById: albumMap,
+    }),
+  ];
+
+  const nextShuffleId =
+    shuffledQueue.find((id) => id !== latest.currentAlbumId) ??
+    shuffledQueue[0];
+
+  set({
+    rotationQueue: shuffledQueue,
+    rapidEndStreak: nextRapidStreak,
+    sessionBlock: { ...latest.sessionBlock, phase: "ended-shuffle" },
+    sessionEndAlert: `Listening session complete (${label} block) — switched to shuffle from ${latest.sessionBlock.poolLabel}.`,
+  });
+  await beginPlaybackSession(
+    get,
+    set,
+    nextShuffleId,
+    latest.sessionBlock.playlistId,
+  );
+  return true;
+}
+
 export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
   hydrated: false,
   albums: [],
@@ -797,6 +894,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
 
   rotationQueue: [],
   rotationPlaylistId: null,
+  rotationScopeLabel: null,
   shuffleCycles: {},
   sessionBlock: null,
   sessionEndAlert: null,
@@ -1815,6 +1913,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       history: [],
       rotationQueue: [],
       rotationPlaylistId: null,
+      rotationScopeLabel: null,
       shuffleCycles: {},
       sessionBlock: null,
       sessionEndAlert: null,
@@ -2037,6 +2136,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     set({
       rotationQueue: queue,
       rotationPlaylistId: playlistId,
+      rotationScopeLabel: poolLabel?.trim() || pl.name,
       sessionBlock,
       sessionEndAlert: null,
       consecutiveErrorSkips: 0,
@@ -2096,6 +2196,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     set({
       rotationQueue: queue,
       rotationPlaylistId: null,
+      rotationScopeLabel: poolLabel.trim() || "Current view",
       sessionBlock,
       sessionEndAlert: null,
       consecutiveErrorSkips: 0,
@@ -2104,7 +2205,7 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     void beginPlaybackSession(get, set, queue[0], null);
   },
 
-  playAlbumFromContext: (albumId, playlistId) => {
+  playAlbumFromContext: (albumId, playlistId, subsetAlbumIds, poolLabel) => {
     const state = get();
     const album = state.albums.find((a) => a.id === albumId);
     if (!album || !isAlbumPlayable(album)) {
@@ -2115,11 +2216,32 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       });
       return;
     }
+
+    // Play from that album within the playlist's rotation queue
+    if (playlistId) {
+      const pl = state.playlists.find((p) => p.id === playlistId);
+      if (pl && pl.albumIds.includes(albumId)) {
+        get().startPlaylistRotation(playlistId, albumId, subsetAlbumIds, poolLabel);
+        return;
+      }
+    }
+
+    if (subsetAlbumIds && subsetAlbumIds.includes(albumId) && subsetAlbumIds.length > 1) {
+      get().startCustomRotation(
+        subsetAlbumIds,
+        albumId,
+        state.activeView === "dusty" ? "dusty-first" : "sequential",
+        poolLabel ?? (state.activeView === "dusty" ? "Rediscover" : "All Albums"),
+      );
+      return;
+    }
+
     clearAutoSkipTimer();
     const targetPlaylistId = playlistId ?? null;
     set({
-      rotationQueue: [],
+      rotationQueue: [albumId],
       rotationPlaylistId: targetPlaylistId,
+      rotationScopeLabel: poolLabel?.trim() || null,
       sessionBlock: null,
       sessionEndAlert: null,
       consecutiveErrorSkips: 0,
@@ -2251,13 +2373,21 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
       }
     }
 
+    if (direction === "next" && markCurrentCompleted) {
+      const rolledOver = await maybeRolloverSessionBlock(get, set, 0, {
+        ignoreAutoAdvanceOff: true,
+      });
+      if (rolledOver) return;
+    }
+
+    const latest = get();
     const nextId = getAdjacentQueueAlbum(
-      state.rotationQueue,
-      state.currentAlbumId,
+      latest.rotationQueue,
+      latest.currentAlbumId,
       direction,
     );
     if (!nextId) return;
-    await beginPlaybackSession(get, set, nextId, state.rotationPlaylistId);
+    await beginPlaybackSession(get, set, nextId, latest.rotationPlaylistId);
   },
 
   recordPlaybackTick: async ({
@@ -2370,95 +2500,12 @@ export const useAlbumStore = create<AlbumStoreState>((set, get) => ({
     }
 
     // Handle time-bounded listening session completion -> alert + auto-switch to shuffle
-    if (latest.sessionBlock?.phase === "active") {
-      const curIdx = latest.currentAlbumId
-        ? latest.rotationQueue.indexOf(latest.currentAlbumId)
-        : -1;
-      const atBlockEnd =
-        latest.rotationQueue.length > 0 &&
-        curIdx >= latest.rotationQueue.length - 1;
-      const reachedTargetTime =
-        latest.sessionBlock.elapsedPlayedSeconds >=
-        latest.sessionBlock.targetMinutes * 60;
-
-      if (atBlockEnd || reachedTargetTime) {
-        const label = formatSessionDurationLabel(
-          latest.sessionBlock.targetMinutes,
-        );
-        if (!latest.settings.autoAdvanceOnAlbumEnd) {
-          set({
-            isPlaying: false,
-            rapidEndStreak: nextRapidStreak,
-            sessionBlock: { ...latest.sessionBlock, phase: "ended-shuffle" },
-            sessionEndAlert: `Listening session complete (${label} block).`,
-          });
-          return;
-        }
-
-        const albumMap = new Map(latest.albums.map((a) => [a.id, a]));
-        const healthyPool = latest.sessionBlock.poolAlbumIds.filter((id) => {
-          const alb = albumMap.get(id);
-          return alb ? isAlbumPlayable(alb) && alb.linkStatus !== "error" : false;
-        });
-        const rolloverCandidates = healthyPool.filter(
-          (id) => id !== latest.currentAlbumId,
-        );
-
-        if (rolloverCandidates.length === 0) {
-          set({
-            isPlaying: false,
-            rapidEndStreak: 0,
-            sessionBlock: { ...latest.sessionBlock, phase: "ended-shuffle" },
-            sessionEndAlert: `Listening session complete (${label} block). No additional playable albums remain in ${latest.sessionBlock.poolLabel}.`,
-          });
-          return;
-        }
-
-        const statsMap = getStatsMapFromState(latest);
-        const rolloverCycleIds = latest.sessionBlock.playlistId
-          ? new Set(latest.shuffleCycles[latest.sessionBlock.playlistId] ?? [])
-          : new Set<string>();
-        const blockSet = new Set(latest.sessionBlock.blockAlbumIds);
-        const unplayedOutsideBlock = healthyPool.filter(
-          (id) => !blockSet.has(id) && !rolloverCycleIds.has(id),
-        );
-        const unplayedInsideBlock = healthyPool.filter(
-          (id) => blockSet.has(id) && !rolloverCycleIds.has(id),
-        );
-        const alreadyPlayedInCycle = healthyPool.filter((id) =>
-          rolloverCycleIds.has(id),
-        );
-        const shuffledQueue = [
-          ...buildRotationQueue(unplayedOutsideBlock, "shuffle", statsMap, {
-            albumsById: albumMap,
-          }),
-          ...buildRotationQueue(unplayedInsideBlock, "shuffle", statsMap, {
-            albumsById: albumMap,
-          }),
-          ...buildRotationQueue(alreadyPlayedInCycle, "shuffle", statsMap, {
-            albumsById: albumMap,
-          }),
-        ];
-
-        const nextShuffleId =
-          shuffledQueue.find((id) => id !== latest.currentAlbumId) ??
-          shuffledQueue[0];
-
-        set({
-          rotationQueue: shuffledQueue,
-          rapidEndStreak: nextRapidStreak,
-          sessionBlock: { ...latest.sessionBlock, phase: "ended-shuffle" },
-          sessionEndAlert: `Listening session complete (${label} block) — switched to shuffle from ${latest.sessionBlock.poolLabel}.`,
-        });
-        await beginPlaybackSession(
-          get,
-          set,
-          nextShuffleId,
-          latest.sessionBlock.playlistId,
-        );
-        return;
-      }
-    }
+    const rolledOver = await maybeRolloverSessionBlock(
+      get,
+      set,
+      nextRapidStreak,
+    );
+    if (rolledOver) return;
 
     if (!latest.settings.autoAdvanceOnAlbumEnd || latest.rotationQueue.length <= 1) {
       set({ isPlaying: false, rapidEndStreak: nextRapidStreak });
